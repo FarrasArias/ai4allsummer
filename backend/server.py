@@ -95,6 +95,7 @@ from utilities.inference_queue import QUEUE, QueueBusy, QueueTimeout, queued_res
 from utilities import energy
 from utilities import presence
 from utilities import cloud_estimate
+from utilities import doc_figures
 from utilities.energy import EnergyMeter
 from utilities.engine_registry import EngineRegistry
 from utilities.user_paths import InvalidName, paths_for, safe_child
@@ -344,6 +345,32 @@ def get_mode_defaults():
 # -----------------------------
 # Chat (streaming SSE)
 # -----------------------------
+def _read_documents(target, paths: List[str], model: str, tokens: dict):
+    """Add uploaded documents to a chat engine or web session, reading their
+    pictures first (utilities/doc_figures.py) and keeping PDFs so the model
+    can look at a page again. Yields {"status"}, {"loaded", "info"} or
+    {"failed", "error"}. Files the target already holds are skipped: the
+    frontend may send them again. The pictures' tokens go into `tokens`."""
+    for path in paths:
+        name = os.path.basename(path)
+        if name in target.loaded_files:
+            continue
+        yield {"status": f"Reading {name}…"}
+        figures = {}
+        for kind, value in doc_figures.describe(path, name, model, tokens):
+            if kind == "status":
+                yield {"status": value}
+            else:
+                figures = value
+        try:
+            info = target.add_document(path, figures=figures)
+            if path.lower().endswith(".pdf"):
+                target.rag.keep_file(name, path)
+            yield {"loaded": name, "info": info}
+        except Exception as e:
+            yield {"failed": name, "error": str(e)}
+
+
 @app.post("/api/chat")
 def chat(
     prompt: str = Form(...),
@@ -380,26 +407,26 @@ def chat(
         raise
 
     def _gen() -> AsyncGenerator[bytes, None]:
-
-        # Load uploaded docs into the engine's document window. Indexing
-        # embeds them on the GPU, so it happens here, once it's our turn.
-        if context_files:
-            yield f"data: {json.dumps({'status': 'Reading your documents…'})}\n\n".encode("utf-8")
-        for path in context_files:
-            try:
-                engine.add_document(path)
-            except Exception as e:
-                # Non-fatal: we log, but still attempt to answer the prompt
-                print(f"Error loading document {path}: {e}")
-
         _last_model[user.id] = model
 
+        # Metered from here: reading documents embeds them and reads their
+        # pictures with the model, all charged to this prompt
         meter = EnergyMeter(user, model, "chat")
         meter.start()
-        previous_prompt_tokens = engine._last_prompt_eval_count
+        doc_tokens = {"input": 0, "output": 0}
         answered = False
 
         try:
+            # Load uploaded docs into the engine's document window, once
+            # it's our turn
+            for event in _read_documents(engine, context_files, model, doc_tokens):
+                if "status" in event:
+                    yield f"data: {json.dumps({'status': event['status']})}\n\n".encode("utf-8")
+                    meter.sample()
+                elif "failed" in event:
+                    # Non-fatal: we log, but still attempt to answer the prompt
+                    print(f"Error loading document {event['failed']}: {event['error']}")
+
             for chunk in engine.stream_chat(
                 prompt,
                 thinking_mode=thinking_mode,
@@ -424,8 +451,8 @@ def chat(
                 "output_tokens": engine._last_eval_count,
                 "user_prompt_tokens": engine._last_user_prompt_tokens,
                 "cloud_wh": cloud_estimate.estimate_wh(
-                    cloud_estimate.new_tokens(engine._last_prompt_eval_count, previous_prompt_tokens),
-                    engine._last_eval_count,
+                    engine.answer_tokens["input"] + doc_tokens["input"],
+                    engine.answer_tokens["output"] + doc_tokens["output"],
                 ) if answered else None,
             }
             yield f"data: {json.dumps(done_payload)}\n\n".encode("utf-8")
@@ -535,25 +562,24 @@ def web_chat_endpoint(
     """
     Web-enabled chat endpoint (SSE).
 
-    - Accepts document uploads (pdf/docx/txt/csv) which are RAG-indexed
+    - Accepts document uploads (pdf/docx/txt/csv), RAG-indexed with their
+      pictures read, and images, which the model sees with this question
     - Streams real progress events: {"type":"status"|"assistant"|"error"|"done"}
     - The final done event carries per-prompt energy metrics
     """
     ticket = QUEUE.enter(user.id, "a web search")
 
-    # Persist uploads (documents only — images are handled exclusively by the
-    # Image tab, per the HITL energy policy); they're indexed once it's our turn
-    doc_notes: List[str] = []
-    saved_docs: List[tuple] = []
+    # Images go with this question; documents are indexed once it's our turn
+    images_b64: List[str] = []
+    saved_docs: List[str] = []
     upload_dir = new_upload_dir(paths_for(user).uploads / "web") if files else None
     try:
         session = WEB_SESSIONS.get(user, model)
         for f in files or []:
-            name = clean_filename(f.filename)
-            if os.path.splitext(name)[1].lower() in IMAGE_UPLOAD_EXTS:
-                doc_notes.append(f"Skipped {name}: images are analyzed in the Image tab.")
-                continue
-            saved_docs.append((name, save_upload(f, upload_dir)))
+            if os.path.splitext(clean_filename(f.filename))[1].lower() in IMAGE_UPLOAD_EXTS:
+                images_b64.append(base64.b64encode(read_upload(f)).decode("ascii"))
+            else:
+                saved_docs.append(str(save_upload(f, upload_dir)))
     except BaseException:
         QUEUE.release(ticket)
         if upload_dir:
@@ -561,39 +587,36 @@ def web_chat_endpoint(
         raise
 
     def _gen():
-
-        for name, dst in saved_docs:
-            try:
-                info = session.add_document(str(dst))
-                if info.get("skipped"):
-                    continue
-                chunks = info.get("rag_chunks")
-                doc_notes.append(
-                    f"Loaded {name}"
-                    + (f" ({chunks} sections indexed)" if chunks else "")
-                )
-            except Exception as e:
-                doc_notes.append(f"Could not load {name}: {e}")
-
         _last_model[user.id] = model
 
+        # Metered from here, document reading included (as in chat)
         meter = EnergyMeter(user, model, "web")
         meter.start()
+        doc_tokens = {"input": 0, "output": 0}
         try:
-            for note in doc_notes:
+            for event in _read_documents(session, saved_docs, model, doc_tokens):
+                if "status" in event:
+                    note = event["status"]
+                elif "loaded" in event:
+                    chunks = (event["info"] or {}).get("rag_chunks")
+                    note = f"Loaded {event['loaded']}" + (f" ({chunks} sections indexed)" if chunks else "")
+                else:
+                    note = f"Could not load {event['failed']}: {event['error']}"
                 yield f"data: {json.dumps({'type': 'status', 'text': note})}\n\n".encode("utf-8")
-            for event in session.ask_events(prompt):
+                meter.sample()
+            for event in session.ask_events(prompt, images_b64 or None):
                 yield f"data: {json.dumps(event)}\n\n".encode("utf-8")
                 meter.sample()
         except Exception as e:
             yield f"data: {json.dumps({'type': 'error', 'error': str(e)})}\n\n".encode("utf-8")
         finally:
             energy_wh, inference_time_ms = meter.finish()
-            tokens = session.answer_tokens
+            n_in = session.answer_tokens["input"] + doc_tokens["input"]
+            n_out = session.answer_tokens["output"] + doc_tokens["output"]
             done = {
                 "type": "done", "energy_wh": energy_wh, "inference_time_ms": inference_time_ms,
-                "input_tokens": tokens["input"], "output_tokens": tokens["output"],
-                "cloud_wh": cloud_estimate.estimate_wh(tokens["input"], tokens["output"]),
+                "input_tokens": n_in, "output_tokens": n_out,
+                "cloud_wh": cloud_estimate.estimate_wh(n_in, n_out),
             }
             yield f"data: {json.dumps(done)}\n\n".encode("utf-8")
 
@@ -857,11 +880,29 @@ def analyze_image(
     prompt: str = Form(...),
     model: str = Form(...),
     image: UploadFile = File(...),
+    history: str = Form("[]"),
+    prev_prompt_tokens: int = Form(0),
     user: User = Depends(current_user),
 ) -> StreamingResponse:
+    """A question about an image. history: the earlier questions and answers
+    about this same image, as JSON [{role, content}], so follow-ups have
+    context; prev_prompt_tokens: the last answer's prompt_tokens, so only
+    what's new counts toward the GPT-4o comparison."""
     # Base64 encode for Ollama multimodal endpoint. Kept in memory: a shared
     # temp file would let two concurrent requests read each other's image.
     b64 = base64.b64encode(read_upload(image)).decode()
+    try:
+        turns = [
+            {"role": t["role"], "content": str(t["content"])}
+            for t in json.loads(history or "[]")
+            if isinstance(t, dict) and t.get("role") in ("user", "assistant")
+        ][-12:]
+    except (json.JSONDecodeError, TypeError, KeyError):
+        turns = []
+    messages = turns + [{"role": "user", "content": prompt}]
+    # The image rides on the conversation's first question: each follow-up
+    # then starts with exactly what Ollama already read, image included
+    next(m for m in messages if m["role"] == "user")["images"] = [b64]
     ticket = QUEUE.enter(user.id, "an image analysis")
 
     def _gen():
@@ -869,19 +910,20 @@ def analyze_image(
         meter = EnergyMeter(user, model, "image_analysis")
         meter.start()
         tokens = {"input": 0, "output": 0}
+        prompt_tokens = 0
 
         try:
             r = requests.post(
-                "http://localhost:11434/api/generate",
+                "http://localhost:11434/api/chat",
                 headers={
                     "Content-Type": "application/json",
                     "Accept": "application/json",
                 },
                 json={
                     "model": model,
-                    "prompt": prompt,
-                    "images": [b64],
+                    "messages": messages,
                     "stream": True,
+                    "think": False,
                     "keep_alive": KEEP_ALIVE,
                 },
                 stream=True,
@@ -896,13 +938,12 @@ def analyze_image(
                 try:
                     payload = json.loads(line)
                     if payload.get("done"):
-                        # One stateless call: the whole prompt, image included, is new
-                        tokens = {"input": payload.get("prompt_eval_count") or 0,
+                        prompt_tokens = payload.get("prompt_eval_count") or 0
+                        tokens = {"input": cloud_estimate.new_tokens(prompt_tokens, prev_prompt_tokens),
                                   "output": payload.get("eval_count") or 0}
-                    if "response" in payload:
-                        yield f"data: {json.dumps({'delta': payload['response']})}\n\n".encode(
-                            "utf-8"
-                        )
+                    delta = (payload.get("message") or {}).get("content")
+                    if delta:
+                        yield f"data: {json.dumps({'delta': delta})}\n\n".encode("utf-8")
                 except json.JSONDecodeError:
                     continue
 
@@ -913,6 +954,7 @@ def analyze_image(
             done_payload = {
                 "done": True, "energy_wh": energy_wh, "inference_time_ms": inference_time_ms,
                 "input_tokens": tokens["input"], "output_tokens": tokens["output"],
+                "prompt_tokens": prompt_tokens,
                 "cloud_wh": cloud_estimate.estimate_wh(tokens["input"], tokens["output"]),
             }
             yield f"data: {json.dumps(done_payload)}\n\n".encode("utf-8")
@@ -1589,6 +1631,23 @@ def agent_chat(
             yield f"data: {json.dumps(payload)}\n\n".encode("utf-8")
 
     return queued_response(ticket, _gen_with_energy, _typed_event)
+
+
+# Files attached in the Code tab go here, inside the agent's working folder
+# (kept out of git), so it can open them
+_AGENT_FILES = os.path.join(_AGENT_CWD, "agent_files")
+
+
+@app.post("/api/agent/files", dependencies=[Depends(require_local)])
+def agent_files(files: List[UploadFile] = File(...)):
+    """Save attachments where the agent can read them. Returns their paths
+    relative to its working folder. A file with the same name is replaced."""
+    from pathlib import Path
+
+    dest = Path(_AGENT_FILES)
+    dest.mkdir(parents=True, exist_ok=True)
+    saved = [save_upload(f, dest) for f in files]
+    return {"ok": True, "paths": [p.relative_to(_AGENT_CWD).as_posix() for p in saved]}
 
 
 @app.post("/api/agent/reset", dependencies=[Depends(require_local)])

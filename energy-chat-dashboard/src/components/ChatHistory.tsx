@@ -5,7 +5,8 @@ import type { InferenceMetrics } from "../api";
 import { formatEnergy } from "../format";
 import CloudEstimate from "./CloudEstimate";
 
-type Msg = { role: "user" | "bot"; text: string; metrics?: InferenceMetrics };
+/* files: names of what was attached to a sent message */
+type Msg = { role: "user" | "bot"; text: string; metrics?: InferenceMetrics; files?: string[] };
 type Props = {
   messages: Msg[];
   isStreaming?: boolean;
@@ -108,6 +109,9 @@ export default function ChatHistory({ messages, isStreaming = false, thinkingMod
             >
               {m.text}
             </ReactMarkdown>
+            {m.files && m.files.length > 0 && (
+              <div className="bubble-files">📎 {m.files.join(", ")}</div>
+            )}
             {/* Display inference metrics for bot messages */}
             {m.role === "bot" && m.metrics && (
               <div className="inference-metrics">

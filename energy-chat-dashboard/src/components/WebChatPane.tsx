@@ -1,9 +1,12 @@
 import { useEffect, useRef, useState } from "react";
 import ChatHistory from "./ChatHistory";
-import ChatInput from "./ChatInput";
+import Composer from "./Composer";
 import { streamWebChat, resetWeb, getRagDocuments, type InferenceMetrics, type WebChatEvent } from "../api";
 
-type Msg = { role: "user" | "bot"; text: string; metrics?: InferenceMetrics };
+type Msg = { role: "user" | "bot"; text: string; metrics?: InferenceMetrics; files?: string[] };
+
+// Documents are indexed (their pictures read); images go with the question
+const ACCEPT = ".pdf,.txt,.md,.docx,.csv,.png,.jpg,.jpeg,.webp,.gif,.bmp";
 
 type Props = {
   model?: string;
@@ -44,7 +47,6 @@ export default function WebChatPane({ model }: Props) {
   // Documents persisted server-side (RAG cache) — survives restarts
   const [serverDocs, setServerDocs] = useState<string[]>([]);
   const abortRef = useRef<(() => void) | null>(null);
-  const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const activeModel = model;
 
@@ -69,13 +71,15 @@ export default function WebChatPane({ model }: Props) {
     const trimmed = text.trim();
     if (!trimmed || !activeModel || isLoading) return;
 
-    setMessages((prev) => [...prev, { role: "user", text: trimmed }]);
+    const sending = files;
+    setFiles([]);
+    setMessages((prev) => [...prev, { role: "user", text: trimmed, files: sending.length ? sending.map((f) => f.name) : undefined }]);
     setIsLoading(true);
     setStatusText("Thinking…");
 
     let acc = "";
     const abort = streamWebChat(
-      { prompt: trimmed, model: activeModel, files },
+      { prompt: trimmed, model: activeModel, files: sending },
       (event: WebChatEvent) => {
         if (event.type === "status") {
           setStatusText(event.text);
@@ -125,11 +129,6 @@ export default function WebChatPane({ model }: Props) {
     abortRef.current = abort;
   }
 
-  function handleClearFiles() {
-    setFiles([]);
-    if (fileInputRef.current) fileInputRef.current.value = "";
-  }
-
   async function handleReset() {
     if (!activeModel) return;
     abortRef.current?.();
@@ -140,7 +139,7 @@ export default function WebChatPane({ model }: Props) {
     }
     setIsLoading(false);
     setStatusText(null);
-    handleClearFiles();
+    setFiles([]);
     setServerDocs([]); // backend reset clears the RAG store too
     setMessages([
       {
@@ -155,7 +154,7 @@ export default function WebChatPane({ model }: Props) {
     <div
       style={{
         display: "grid",
-        gridTemplateRows: "auto 1fr auto auto",
+        gridTemplateRows: "auto 1fr auto",
         gap: 12,
         height: "100%",
         minHeight: 0,
@@ -179,30 +178,12 @@ export default function WebChatPane({ model }: Props) {
             </div>
           </div>
           <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
-            <input
-              ref={fileInputRef}
-              type="file"
-              multiple
-              accept=".pdf,.txt,.docx,.csv"
-              onChange={(e) => setFiles(Array.from(e.target.files ?? []))}
-            />
-            {files.length > 0 && (
-              <>
-                <span style={{ fontSize: 12, opacity: 0.8 }}>
-                  {files.length} file{files.length > 1 ? "s" : ""}: {files.map((f) => f.name).join(", ")}
-                </span>
-                <button type="button" onClick={handleClearFiles} title="Clear attached files">
-                  Clear files
-                </button>
-              </>
-            )}
-            {serverDocs.length > 0 && (
-              <span style={{ fontSize: 11, opacity: 0.7 }} title={serverDocs.join(", ")}>
-                📄 {serverDocs.length} stored document{serverDocs.length > 1 ? "s" : ""} on
-                server: {serverDocs.join(", ")} — "Reset web session" removes them
-              </span>
-            )}
-            <button type="button" onClick={handleReset} disabled={!activeModel}>
+            <button
+              type="button"
+              onClick={handleReset}
+              disabled={!activeModel}
+              title="Start over: clears this conversation and the stored documents"
+            >
               Reset web session
             </button>
           </div>
@@ -211,20 +192,16 @@ export default function WebChatPane({ model }: Props) {
 
       <ChatHistory messages={messages} isStreaming={isLoading} />
 
-      {isLoading && statusText && (
-        <div
-          style={{
-            fontSize: 12,
-            fontStyle: "italic",
-            opacity: 0.75,
-            padding: "0 4px",
-          }}
-        >
-          {statusText}
-        </div>
-      )}
-
-      <ChatInput onSend={handleSend} />
+      <Composer
+        onSend={handleSend}
+        disabled={isLoading}
+        placeholder="Ask anything; I'll search the web when it helps…"
+        statusText={statusText}
+        files={files}
+        onFilesChange={setFiles}
+        accept={ACCEPT}
+        storedDocs={serverDocs}
+      />
     </div>
   );
 }

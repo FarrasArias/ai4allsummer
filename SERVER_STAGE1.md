@@ -667,6 +667,28 @@ Rough size: steps 1–3 about 2 days, 4–5 about 3 days, 6 about 2 days, 7 abou
 - The Web tab's greeting described the old Ollama web search service ("Ollama does see your
   network address"); it now describes ddgs and direct page reads, and replaces the old greeting in
   conversations browsers had saved.
+- **Pictures in documents, one prompt box** (November 2026):
+  - `utilities/doc_figures.py` finds PDF pages holding a figure (a picture over 3% of the page,
+    or 25+ vector paths), renders them at 1024 px and has the model describe them once, when the
+    document is added; a page that is one big picture with little text is transcribed as
+    scanned. Word pictures likewise. Descriptions join the page's text as "[Figure on page N, as
+    read by the model]", so retrieval and page citations work. Measured: ~820 picture tokens and
+    ~14 s per page (reading the picture runs at ~95 tokens/s), ~100–150 mWh. Capped at
+    `UNESS_MAX_FIGURE_PAGES` (10); later figure pages get a note.
+  - Hybrid, as asked: the model gets a `look_at_pages` tool (Chat and Web) whenever PDFs are
+    kept (`RagStore.keep_file`, beside the index, deleted with it). It calls it when a description
+    lacks a detail; pages are rendered at 1280 px into the tool message's images (tested: the
+    model reads them there). At most 2 looks per answer and 3 pages per look; the page images stay
+    out of the saved history.
+  - The energy meter now starts before documents are read, so embedding and figure reading are
+    charged to the prompt that attached them; their tokens go into the GPT-4o estimate.
+  - Web takes pictures like Chat, and is told to search only when the answer needs the web.
+    The Image tab is a conversation: the picture rides on the first message (so Ollama reuses
+    it), earlier turns are sent as `history`. Code-tab attachments are saved to `agent_files/`
+    (git-ignored) via `POST /api/agent/files` (Mac only), and the prompt says where.
+  - `Composer.tsx` is the one prompt box for Chat, Web, Image and Code: chips with thumbnails,
+    remove one, paste or drop, Attach, the status line, the tab's own toggles. Attachments are
+    cleared once sent (documents stay on the server as stored docs); Image keeps its picture.
 - `server/server.sh install` waits for the old service to unload before starting the new one:
   loading it too soon failed with "Bootstrap failed: 5: Input/output error" and left the server
   down until it was started again.

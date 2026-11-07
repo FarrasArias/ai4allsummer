@@ -1,7 +1,8 @@
-import React, { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
-import { streamAgentChat, resetAgent, type AgentEvent } from "../api";
+import { ApiError, streamAgentChat, resetAgent, withAgentFiles, type AgentEvent } from "../api";
+import Composer from "./Composer";
 
 /* ── inject keyframes once ── */
 const STYLE_ID = "vibe-agent-anims";
@@ -46,32 +47,43 @@ export default function VibeCodingPane({ model }: Props) {
       localStorage.setItem("ai4all.vibe.entries", JSON.stringify(entries));
     } catch { /* ignore */ }
   }, [entries]);
-  const [input, setInput] = useState("");
+  // Attachments are saved in the agent's folder (agent_files/) when sent
+  const [files, setFiles] = useState<File[]>([]);
   const [busy, setBusy] = useState(false);
   const abortRef = useRef<(() => void) | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
-  const inputRef = useRef<HTMLTextAreaElement>(null);
 
-  const activeModel = model || "qwen2.5-coder:7b";
+  const activeModel = model ?? "";
 
   // auto-scroll
   useEffect(() => {
     scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight, behavior: "smooth" });
   }, [entries]);
 
-  function handleSend() {
-    const trimmed = input.trim();
-    if (!trimmed || busy) return;
-    setInput("");
+  async function handleSend(text: string) {
+    const trimmed = text.trim();
+    if (!trimmed || busy || !activeModel) return;
+    const sending = files;
+    setFiles([]);
     setBusy(true);
 
-    setEntries((prev) => [...prev, { kind: "user", text: trimmed }]);
+    const names = sending.map((f) => f.name).join(", ");
+    setEntries((prev) => [...prev, { kind: "user", text: names ? `${trimmed}\n\n📎 ${names}` : trimmed }]);
+
+    let prompt = trimmed;
+    try {
+      prompt = await withAgentFiles(trimmed, sending);
+    } catch (err) {
+      setEntries((prev) => [...prev, { kind: "error", text: err instanceof ApiError ? err.message : "Couldn't save the attached files." }]);
+      setBusy(false);
+      return;
+    }
 
     // Track the latest assistant text index so we can append deltas
     let assistantIdx: number | null = null;
 
     const abort = streamAgentChat(
-      { prompt: trimmed, model: activeModel },
+      { prompt, model: activeModel },
       (ev: AgentEvent) => {
         if (ev.type !== "status") {
           setEntries((prev) => prev.some((e) => e.kind === "queue") ? prev.filter((e) => e.kind !== "queue") : prev);
@@ -176,12 +188,6 @@ export default function VibeCodingPane({ model }: Props) {
     ]);
   }
 
-  function handleKeyDown(e: React.KeyboardEvent) {
-    if (e.key === "Enter" && !e.shiftKey) {
-      e.preventDefault();
-      handleSend();
-    }
-  }
 
   return (
     <div style={{ display: "grid", gridTemplateRows: "auto 1fr auto", gap: 12, height: "100%", minHeight: 0 }}>
@@ -218,49 +224,14 @@ export default function VibeCodingPane({ model }: Props) {
         </div>
       </div>
 
-      {/* ── Input ── */}
-      <div className="panel" style={{ padding: 0 }}>
-        <div style={{ display: "flex", gap: 8, padding: 12, alignItems: "flex-end" }}>
-          <textarea
-            ref={inputRef}
-            value={input}
-            onChange={(e) => setInput(e.target.value)}
-            onKeyDown={handleKeyDown}
-            placeholder="Describe a coding task..."
-            disabled={busy}
-            rows={2}
-            style={{
-              flex: 1,
-              resize: "vertical",
-              fontFamily: "inherit",
-              fontSize: 14,
-              padding: "8px 12px",
-              borderRadius: "var(--radius, 8px)",
-              border: "1px solid var(--color-border, #ddd)",
-              outline: "none",
-              minHeight: 44,
-            }}
-          />
-          <button
-            type="button"
-            onClick={handleSend}
-            disabled={busy || !input.trim()}
-            style={{
-              padding: "8px 20px",
-              fontWeight: 600,
-              background: "var(--color-accent, #1b6e28)",
-              color: "#fff",
-              border: "none",
-              borderRadius: "var(--radius, 8px)",
-              cursor: busy ? "not-allowed" : "pointer",
-              opacity: busy || !input.trim() ? 0.5 : 1,
-              alignSelf: "stretch",
-            }}
-          >
-            Send
-          </button>
-        </div>
-      </div>
+      <Composer
+        onSend={handleSend}
+        disabled={busy}
+        placeholder="Describe a coding task…"
+        files={files}
+        onFilesChange={setFiles}
+        accept=""
+      />
     </div>
   );
 }

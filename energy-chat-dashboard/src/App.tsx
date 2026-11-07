@@ -375,7 +375,9 @@ export default function App() {
             localStorage.removeItem("ai4all.chat.messages");
             localStorage.removeItem("ai4all.vibe.entries");
             localStorage.removeItem("ai4all.web.messages");
-            localStorage.removeItem("ai4all.image.turns");
+            localStorage.removeItem("ai4all.image.turns");  // before the Image tab became a conversation
+            localStorage.removeItem("ai4all.image.messages");
+            localStorage.removeItem("ai4all.image.conversation");
             localStorage.removeItem("ai4all.image.dataUrl");
             localStorage.removeItem("ai4all.image.name");
         } catch {}

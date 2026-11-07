@@ -7,6 +7,8 @@ Minimal local RAG store built on Ollama embeddings.
 - Retrieves top-k chunks by cosine similarity at question time
 - Keeps source filename + PDF page number per chunk so excerpts can cite both
 - Optionally persists to disk (JSON + .npy) so uploads survive restarts
+- Keeps original PDFs beside the index (keep_file), so the model can look at
+  a page again (doc_figures.look_at_pages); they go when their document does
 
 No external vector database: for the handful of documents a chat session
 loads, a numpy matrix is simpler and faster than running a DB.
@@ -227,6 +229,9 @@ class RagStore:
         """
         keep = [i for i, src in enumerate(self._sources) if src != name]
         removed = len(self._sources) - len(keep)
+        kept = self.file_path(name)
+        if kept:
+            kept.unlink(missing_ok=True)
         if removed == 0:
             return 0
 
@@ -245,6 +250,29 @@ class RagStore:
         self._save_to_disk()
         logger.info("✓ Removed %s: %d chunks", name, removed)
         return removed
+
+    # ── originals ──
+    def _files_dir(self) -> Optional[Path]:
+        return self._persist_dir / "files" if self._persist_dir else None
+
+    def keep_file(self, name: str, src: Union[str, Path]) -> None:
+        """Keep a copy of an uploaded original (a PDF) under its document name."""
+        files = self._files_dir()
+        if files is None:
+            return
+        files.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(src, files / name)
+
+    def file_path(self, name: str) -> Optional[Path]:
+        files = self._files_dir()
+        path = files / name if files else None
+        return path if path and path.is_file() and path.parent == files else None
+
+    def kept_files(self) -> List[str]:
+        files = self._files_dir()
+        if not files or not files.is_dir():
+            return []
+        return sorted(p.name for p in files.iterdir() if p.is_file())
 
     # ── retrieval ──
     def search(self, query: str, k: int = TOP_K) -> List[dict]:

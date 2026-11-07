@@ -1,10 +1,10 @@
 import { useEffect, useState, useRef } from "react";
 import ChatHistory from "./ChatHistory";
-import ChatInput from "./ChatInput";
+import Composer from "./Composer";
 import EmptyState from "./EmptyState";
-import { ApiError, streamChat, streamAgentChat, getRagDocuments, type InferenceMetrics, type AgentEvent } from "../api";
+import { ApiError, streamChat, streamAgentChat, withAgentFiles, getRagDocuments, type InferenceMetrics, type AgentEvent } from "../api";
 
-type Msg = { role: "user" | "bot"; text: string; metrics?: InferenceMetrics };
+type Msg = { role: "user" | "bot"; text: string; metrics?: InferenceMetrics; files?: string[] };
 
 type Props = {
     model?: string;
@@ -18,7 +18,7 @@ type Props = {
 
 type ThinkingMode = "fast" | "deep";
 
-const IMAGE_FILE_RE = /\.(png|jpe?g|webp|gif|bmp)$/i;
+const ACCEPT = ".pdf,.txt,.md,.docx,.csv,.png,.jpg,.jpeg,.webp,.gif,.bmp";
 
 export default function ChatPane({
     model,
@@ -47,7 +47,6 @@ export default function ChatPane({
     const [serverDocs, setServerDocs] = useState<string[]>([]);
     const agentAbortRef = useRef<(() => void) | null>(null);
     const [waitingForFirstDelta, setWaitingForFirstDelta] = useState(false);
-    const fileInputRef = useRef<HTMLInputElement | null>(null);
 
     // Deep think is the same model with its thinking turned on
     const activeModel = model;
@@ -88,15 +87,28 @@ export default function ChatPane({
             onUserPrompt({ ts: Date.now(), text, words, chars: text.length });
         }
 
+        // Attachments go with this message: documents are then kept on the
+        // server (stored docs), pictures are seen with this question
+        const sending = files;
+        setFiles([]);
+
         onModelChange?.(activeModel);
-        setMessages((m) => [...m, { role: "user", text }]);
+        setMessages((m) => [...m, { role: "user", text, files: sending.length ? sending.map((f) => f.name) : undefined }]);
         setIsStreaming(true);
         setWaitingForFirstDelta(true);
 
         if (agentMode) {
             let acc = "";
+            let prompt = text;
+            try {
+                prompt = await withAgentFiles(text, sending);
+            } catch (err) {
+                setMessages((m) => [...m, { role: "bot", text: err instanceof ApiError ? err.message : "Couldn't save the attached files." }]);
+                setIsStreaming(false); setWaitingForFirstDelta(false);
+                return;
+            }
             const abort = streamAgentChat(
-                { prompt: text, model: activeModel },
+                { prompt, model: activeModel },
                 (event: AgentEvent) => {
                     if (event.type === "status") {
                         setStatusText(event.text);
@@ -143,7 +155,7 @@ export default function ChatPane({
             let firstDeltaReceived = false;
             try {
                 const metrics = await streamChat(
-                    { prompt: text, model: activeModel, files, thinkingMode },
+                    { prompt: text, model: activeModel, files: sending, thinkingMode },
                     (delta: string) => {
                         if (!firstDeltaReceived) {
                             firstDeltaReceived = true;
@@ -182,7 +194,6 @@ export default function ChatPane({
                 setIsStreaming(false);
                 setWaitingForFirstDelta(false);
                 setStatusText(null);
-                setFiles((prev) => prev.filter((f) => !IMAGE_FILE_RE.test(f.name)));
                 refreshServerDocs(activeModel);
             }
         }
@@ -206,78 +217,35 @@ export default function ChatPane({
                 <EmptyState tab="chat" />
             )}
 
-            {/* Input bar */}
-            <div className="chat-input-container">
-                <div className="chat-input-card">
-                    {/* Status text */}
-                    {isStreaming && statusText && (
-                        <div style={{ fontSize: 12, fontStyle: "italic", opacity: 0.7, padding: "4px 14px 0" }}>
-                            {statusText}
-                        </div>
-                    )}
+            <Composer
+                onSend={handleSend}
+                disabled={isStreaming}
+                statusText={statusText}
+                files={files}
+                onFilesChange={setFiles}
+                accept={ACCEPT}
+                storedDocs={agentMode ? [] : serverDocs}
+            >
+                <button
+                    className={`input-pill ${thinkingMode === "deep" ? "active" : ""}`}
+                    onClick={() => setThinkingMode(thinkingMode === "deep" ? "fast" : "deep")}
+                    title={thinkingMode === "deep" ? "Switch to fast thinking" : "Switch to deep thinking"}
+                >
+                    <span className="input-pill-icon">🧠</span>
+                    Deep think
+                </button>
 
-                    {/* File input (hidden, triggered by attachment) */}
-                    <input
-                        ref={fileInputRef}
-                        type="file"
-                        multiple
-                        accept=".pdf,.txt,.docx,.csv,.png,.jpg,.jpeg,.webp,.gif,.bmp"
-                        onChange={(e) => setFiles(Array.from(e.target.files ?? []))}
-                        style={{ display: "none" }}
-                    />
-
-                    <ChatInput onSend={handleSend} disabled={isStreaming} />
-
-                    {/* Bottom controls */}
-                    <div className="chat-input-controls">
-                        <button
-                            className={`input-pill ${thinkingMode === "deep" ? "active" : ""}`}
-                            onClick={() => setThinkingMode(thinkingMode === "deep" ? "fast" : "deep")}
-                            title={thinkingMode === "deep" ? "Switch to fast thinking" : "Switch to deep thinking"}
-                        >
-                            <span className="input-pill-icon">🧠</span>
-                            Deep think
-                        </button>
-
-                        {allowAgent && (
-                            <button
-                                className={`input-pill ${agentMode ? "active" : ""}`}
-                                onClick={() => setAgentMode(!agentMode)}
-                                title={agentMode ? "Disable agent mode" : "Enable agent mode (tools)"}
-                            >
-                                <span className="input-pill-icon">🤖</span>
-                                Agent
-                            </button>
-                        )}
-
-                        <button
-                            className="input-pill"
-                            onClick={() => fileInputRef.current?.click()}
-                            title="Attach files"
-                        >
-                            <span className="input-pill-icon">📎</span>
-                            {files.length > 0 ? `${files.length} file${files.length > 1 ? "s" : ""}` : "Attach"}
-                        </button>
-
-                        {files.length > 0 && (
-                            <button
-                                className="input-pill"
-                                onClick={() => { setFiles([]); if (fileInputRef.current) fileInputRef.current.value = ""; }}
-                                title="Clear files"
-                                style={{ color: "var(--color-danger)" }}
-                            >
-                                ✕
-                            </button>
-                        )}
-
-                        {serverDocs.length > 0 && (
-                            <span style={{ fontSize: 11, color: "var(--color-text-dim)" }} title={serverDocs.join(", ")}>
-                                📄 {serverDocs.length} stored doc{serverDocs.length > 1 ? "s" : ""}
-                            </span>
-                        )}
-                    </div>
-                </div>
-            </div>
+                {allowAgent && (
+                    <button
+                        className={`input-pill ${agentMode ? "active" : ""}`}
+                        onClick={() => setAgentMode(!agentMode)}
+                        title={agentMode ? "Disable agent mode" : "Enable agent mode (tools)"}
+                    >
+                        <span className="input-pill-icon">🤖</span>
+                        Agent
+                    </button>
+                )}
+            </Composer>
         </>
     );
 }

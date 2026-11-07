@@ -11,6 +11,11 @@ import ollama
 
 from utilities.rag_store import RagStore
 from utilities.doc_loaders import extract_document, segments_to_text
+from utilities import doc_figures
+from utilities.cloud_estimate import new_tokens
+
+# Times one answer may look at document pages (doc_figures.look_at_pages)
+MAX_LOOKS = 2
 
 # Logging setup
 logging.basicConfig(
@@ -54,6 +59,9 @@ class OllamaChat:
         self._last_eval_count: int = 0
         self._last_prompt_eval_count: int = 0
         self._last_user_prompt_tokens: int = 0
+        # Tokens the last answer processed over all its model calls: new
+        # input and output (for the cloud comparison, utilities/cloud_estimate.py)
+        self.answer_tokens: Dict[str, int] = {"input": 0, "output": 0}
 
         # Verify model is present locally (will raise if missing)
         try:
@@ -101,11 +109,12 @@ class OllamaChat:
     # Load documents (text extraction lives in utilities/doc_loaders.py,
     # shared with the web mode)
     # -------------
-    def add_document(self, file_path: str) -> Dict[str, object]:
+    def add_document(self, file_path: str, figures: Optional[doc_figures.Figures] = None) -> Dict[str, object]:
         """
         Add a document file into the running context.
 
         - Supports PDF, DOCX/DOC, TXT, CSV.
+        - figures: descriptions of its pictures, from doc_figures.describe().
         - Appends text into self.document_context with a clear header.
         - Tracks approximate context usage and logs warnings if high.
 
@@ -130,8 +139,8 @@ class OllamaChat:
 
         try:
             # Extract text segments (per-page for PDFs, so excerpts can cite
-            # pages; figures are flagged but not processed)
-            segments = extract_document(str(path))
+            # pages), with the figures' descriptions
+            segments = extract_document(str(path), figures)
             content = segments_to_text(segments)
 
             # Prefer RAG indexing: chunks are embedded now and only the
@@ -239,7 +248,7 @@ class OllamaChat:
         self.rag.clear()
         logger.info("✓ Reset complete")
 
-    def _build_messages(self, retrieved_context: str = "") -> List[Dict[str, object]]:
+    def _build_messages(self, retrieved_context: str = "", can_look: bool = False) -> List[Dict[str, object]]:
         """
         Build the list of messages to send to Ollama, including:
 
@@ -280,6 +289,8 @@ class OllamaChat:
             system_content = base_system + "\n\n" + doc_system
         else:
             system_content = base_system
+        if can_look:
+            system_content += "\n\n" + doc_figures.PAGE_TOOL_RULE
 
         messages.append({"role": "system", "content": system_content})
         messages.extend(self.conversation_history)
@@ -398,37 +409,71 @@ class OllamaChat:
             user_msg["images"] = images
         self.conversation_history.append(user_msg)
         self._last_user_prompt_tokens = self._estimate_tokens(user_message)
-        messages = self._build_messages(retrieved_context)
+        # Uploaded PDFs are kept, so the model may look at their pages when a
+        # figure's stored description isn't enough
+        can_look = bool(self.rag.kept_files())
+        messages = self._build_messages(retrieved_context, can_look)
 
         full_response = ""
+        self.answer_tokens = {"input": 0, "output": 0}
+        total_output = 0
 
         try:
-            stream = ollama.chat(
-                model=self.model,
-                keep_alive=KEEP_ALIVE,
-                messages=messages,
-                stream=True,
-                think=think,
-                options={"temperature": temperature, "num_predict": num_predict},
-            )
-            reasoning_signaled = False
-            for chunk in stream:
-                msg = chunk.get("message", {}) or {}
-                text = msg.get("content", "") or ""
-                # Deep-think models emit reasoning tokens before any visible
-                # text — surface that as a real progress trace once
-                if not full_response and not text and not reasoning_signaled:
-                    thinking_text = msg.get("thinking", "") or ""
-                    if thinking_text:
-                        reasoning_signaled = True
-                        yield {"status": "Reasoning…"}
-                if text:
-                    full_response += text
-                    yield text
-                # Capture token counts from the final chunk
-                if chunk.get("done"):
-                    self._last_eval_count = chunk.get("eval_count", 0) or 0
-                    self._last_prompt_eval_count = chunk.get("prompt_eval_count", 0) or 0
+            looks = 0
+            while True:
+                stream = ollama.chat(
+                    model=self.model,
+                    keep_alive=KEEP_ALIVE,
+                    messages=messages,
+                    stream=True,
+                    think=think,
+                    tools=[doc_figures.PAGE_TOOL] if can_look and looks < MAX_LOOKS else None,
+                    options={"temperature": temperature, "num_predict": num_predict},
+                )
+                reasoning_signaled = False
+                step_text = ""
+                tool_calls = []
+                for chunk in stream:
+                    msg = chunk.get("message", {}) or {}
+                    text = msg.get("content", "") or ""
+                    tool_calls.extend(msg.get("tool_calls") or [])
+                    # Deep-think models emit reasoning tokens before any visible
+                    # text — surface that as a real progress trace once
+                    if not step_text and not text and not reasoning_signaled:
+                        thinking_text = msg.get("thinking", "") or ""
+                        if thinking_text:
+                            reasoning_signaled = True
+                            yield {"status": "Reasoning…"}
+                    if text:
+                        if not step_text and full_response:
+                            yield "\n\n"  # a new step after looking at pages
+                            full_response += "\n\n"
+                        step_text += text
+                        full_response += text
+                        yield text
+                    # Capture token counts from the final chunk
+                    if chunk.get("done"):
+                        prompt_tokens = chunk.get("prompt_eval_count", 0) or 0
+                        output_tokens = chunk.get("eval_count", 0) or 0
+                        self.answer_tokens["input"] += new_tokens(prompt_tokens, self._last_prompt_eval_count)
+                        self.answer_tokens["output"] += output_tokens
+                        self._last_prompt_eval_count = prompt_tokens
+                        total_output += output_tokens
+                        self._last_eval_count = total_output
+
+                if not tool_calls:
+                    break
+                # The model asked to see pages: render them and let it go on.
+                # The images stay out of the saved history.
+                looks += 1
+                messages.append({"role": "assistant", "content": step_text, "tool_calls": tool_calls})
+                for call in tool_calls:
+                    content, images, status = doc_figures.look_at_pages(self.rag, call.function.arguments or {})
+                    yield {"status": status}
+                    tool_msg: Dict[str, object] = {"role": "tool", "tool_name": call.function.name, "content": content}
+                    if images:
+                        tool_msg["images"] = images
+                    messages.append(tool_msg)
 
             # On success, record assistant response
             self.conversation_history.append(

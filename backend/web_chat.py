@@ -23,7 +23,7 @@ from ollama import chat as ollama_chat
 from utilities.prompt_config import get_system_prompt
 from utilities.rag_store import RagStore
 from utilities.doc_loaders import extract_document, segments_to_text
-from utilities import web_tools
+from utilities import doc_figures, web_tools
 from utilities.cloud_estimate import new_tokens
 from utilities.main_model import KEEP_ALIVE, MAIN_MODEL
 
@@ -55,6 +55,13 @@ SEARCH_PRIVACY_RULE = (
     "never include anyone's name, email, phone number, address, ID numbers or other personal "
     "details, even if the user mentioned them. Generalise instead (for example, search for "
     "'symptoms of migraine' rather than the user's name and condition)."
+)
+
+# Without it the model searches even for a question about an attached
+# picture ("shades of red color hex codes")
+SEARCH_WHEN_RULE = (
+    "Search only when the answer needs current or outside information. Questions about an "
+    "attached picture or the user's documents are answered from them."
 )
 
 DEFAULT_SYSTEM_PROMPT = """You are a helpful AI assistant with access to web search.
@@ -140,7 +147,7 @@ class WebChatSession:
         # The privacy rule is added in code, so editing prompts.json can't drop it
         self.base_system = (
             (get_system_prompt("web", DEFAULT_SYSTEM_PROMPT) or DEFAULT_SYSTEM_PROMPT).rstrip()
-            + "\n\n" + SEARCH_PRIVACY_RULE
+            + "\n\n" + SEARCH_PRIVACY_RULE + "\n\n" + SEARCH_WHEN_RULE
         )
 
         # Conversation history WITHOUT the system message
@@ -165,8 +172,9 @@ class WebChatSession:
         }
 
     # ── documents ──
-    def add_document(self, file_path: str) -> Dict[str, Any]:
-        """Index an uploaded document (RAG preferred, full-text fallback)."""
+    def add_document(self, file_path: str, figures: Optional[doc_figures.Figures] = None) -> Dict[str, Any]:
+        """Index an uploaded document (RAG preferred, full-text fallback), with
+        the descriptions of its pictures from doc_figures.describe()."""
         path = Path(file_path)
         if not path.exists():
             raise FileNotFoundError(f"File not found: {file_path}")
@@ -176,7 +184,7 @@ class WebChatSession:
         if path.name in self.loaded_files:
             return {"filename": path.name, "skipped": True}
 
-        segments = extract_document(str(path))
+        segments = extract_document(str(path), figures)
         rag_info = self.rag.add_document(path.name, segments)
         if rag_info is None:
             banner = "\n\n" + "=" * 60 + f"\n=== Document: {path.name} ===\n" + "=" * 60 + "\n"
@@ -198,8 +206,10 @@ class WebChatSession:
         self.rag.clear()
 
     # ── prompting ──
-    def _system_content(self, retrieved_context: str = "") -> str:
+    def _system_content(self, retrieved_context: str = "", can_look: bool = False) -> str:
         content = self.base_system
+        if can_look:
+            content += "\n\n" + doc_figures.PAGE_TOOL_RULE
         if retrieved_context:
             content += (
                 "\n\nRelevant excerpts retrieved from the user's uploaded documents "
@@ -216,9 +226,10 @@ class WebChatSession:
             )
         return content
 
-    def ask_events(self, user_input: str) -> Iterator[Dict[str, Any]]:
+    def ask_events(self, user_input: str, images: Optional[List[str]] = None) -> Iterator[Dict[str, Any]]:
         """
-        Multi-iteration tool loop as an event stream. Yields:
+        Multi-iteration tool loop as an event stream. images: base64 pictures
+        attached to this question. Yields:
           {"type": "status", "text": ...}      — real progress traces
           {"type": "assistant", "content": ...} — model text per iteration
           {"type": "error", "error": ...}       — fatal model errors
@@ -230,15 +241,20 @@ class WebChatSession:
             yield {"type": "status", "text": "Searching your documents…"}
             retrieved_context = self.rag.build_context(user_input)
 
-        self.messages.append({"role": "user", "content": user_input})
+        user_msg: Dict[str, Any] = {"role": "user", "content": user_input}
+        if images:
+            user_msg["images"] = images
+        self.messages.append(user_msg)
         got_assistant_reply = False
         self.answer_tokens = {"input": 0, "output": 0}
+        # Uploaded PDFs are kept, so the model may look at their pages
+        can_look = bool(self.rag.kept_files())
 
         for iteration in range(1, MAX_ITERATIONS + 1):
             logger.info("WebChat iteration %d/%d", iteration, MAX_ITERATIONS)
 
             call_messages = [
-                {"role": "system", "content": self._system_content(retrieved_context)}
+                {"role": "system", "content": self._system_content(retrieved_context, can_look)}
             ] + self.messages
 
             try:
@@ -246,7 +262,7 @@ class WebChatSession:
                     model=self.model,
                     keep_alive=KEEP_ALIVE,
                     messages=call_messages,
-                    tools=[web_search, web_fetch],
+                    tools=[web_search, web_fetch] + ([doc_figures.PAGE_TOOL] if can_look else []),
                     think=ENABLE_THINKING,
                 )
             except Exception as e:
@@ -285,6 +301,15 @@ class WebChatSession:
                     )
                     continue
 
+                if tool_name == "look_at_pages":
+                    content, page_images, status = doc_figures.look_at_pages(self.rag, tool_args)
+                    yield {"type": "status", "text": status}
+                    tool_msg: Dict[str, Any] = {"role": "tool", "tool_name": tool_name, "content": content}
+                    if page_images:
+                        tool_msg["images"] = page_images
+                    self.messages.append(tool_msg)
+                    continue
+
                 yield {"type": "status", "text": _tool_status_text(tool_name, tool_args)}
 
                 fn = self.available_tools.get(tool_name)
@@ -316,6 +341,11 @@ class WebChatSession:
                             "content": f"Error calling {tool_name}: {e}",
                         }
                     )
+
+        # Pages looked at served this answer; later questions don't carry them
+        for m in self.messages:
+            if isinstance(m, dict) and m.get("role") == "tool":
+                m.pop("images", None)
 
     def ask(self, user_input: str) -> str:
         """

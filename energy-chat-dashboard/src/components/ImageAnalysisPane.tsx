@@ -1,21 +1,37 @@
-import React, { useEffect, useState } from "react";
-import { ApiError, streamImageAnalysis, type InferenceMetrics } from "../api";
-import { formatEnergy } from "../format";
-import CloudEstimate from "./CloudEstimate";
+import { useEffect, useRef, useState } from "react";
+import ChatHistory from "./ChatHistory";
+import Composer from "./Composer";
+import { ApiError, streamImageAnalysis, type ImageTurn, type InferenceMetrics } from "../api";
 
-type Turn = {
-  prompt: string;
-  response: string | null;
-  metrics?: InferenceMetrics;
+type Msg = { role: "user" | "bot"; text: string; metrics?: InferenceMetrics; files?: string[] };
+
+/* What the model has been asked and has answered about the attached picture,
+   so follow-up questions have context; prompt tokens let the GPT-4o estimate
+   count only what's new. A different picture starts over. */
+type Conversation = { turns: ImageTurn[]; promptTokens: number };
+
+const GREETING: Msg = {
+  role: "bot",
+  text: "Attach a picture (📎, or paste or drop it here), then ask about it. It stays attached, so you can ask follow-up questions.",
 };
 
-type Props = {
-  model?: string;
-};
+const EMPTY: Conversation = { turns: [], promptTokens: 0 };
 
-// A File can't go in localStorage, but a data URL can — read the file once
-// on selection and persist that instead, so the preview survives a tab
-// switch (the pane unmounts like every other tab) without re-uploading.
+function load<T>(key: string, fallback: T): T {
+  try {
+    const saved = localStorage.getItem(key);
+    return saved ? (JSON.parse(saved) as T) : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+function save(key: string, value: unknown) {
+  try { localStorage.setItem(key, JSON.stringify(value)); } catch { /* quota exceeded */ }
+}
+
+// A File can't go in localStorage, but a data URL can, so the picture
+// survives a tab switch (the pane unmounts like every other tab)
 function readFileAsDataUrl(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
@@ -26,148 +42,105 @@ function readFileAsDataUrl(file: File): Promise<string> {
 }
 
 async function dataUrlToFile(dataUrl: string, filename: string): Promise<File> {
-  const res = await fetch(dataUrl);
-  const blob = await res.blob();
+  const blob = await (await fetch(dataUrl)).blob();
   return new File([blob], filename, { type: blob.type });
 }
 
-export default function ImageAnalysisPane({ model }: Props) {
-  const [imageDataUrl, setImageDataUrl] = useState<string | null>(() => {
-    try { return localStorage.getItem("ai4all.image.dataUrl"); } catch { return null; }
-  });
-  const [imageName, setImageName] = useState<string>(() => {
-    try { return localStorage.getItem("ai4all.image.name") || "image"; } catch { return "image"; }
-  });
-  const [prompt, setPrompt] = useState<string>("Describe this image.");
-  const [turns, setTurns] = useState<Turn[]>(() => {
-    try {
-      const saved = localStorage.getItem("ai4all.image.turns");
-      if (saved) {
-        const parsed = JSON.parse(saved) as Turn[];
-        if (Array.isArray(parsed)) return parsed;
-      }
-    } catch { /* ignore */ }
-    return [];
-  });
+export default function ImageAnalysisPane({ model }: { model?: string }) {
+  const [messages, setMessages] = useState<Msg[]>(() => load("ai4all.image.messages", [GREETING]));
+  const [files, setFiles] = useState<File[]>([]);
+  const conversation = useRef<Conversation>(load("ai4all.image.conversation", EMPTY));
   const [isStreaming, setIsStreaming] = useState(false);
   // e.g. "Waiting in line — 1 ahead of you", shown until the first words arrive
   const [statusText, setStatusText] = useState<string | null>(null);
 
-  // Persist Q&A turns so they survive tab switches and page refreshes
-  useEffect(() => {
-    try {
-      localStorage.setItem("ai4all.image.turns", JSON.stringify(turns));
-    } catch { /* ignore */ }
-  }, [turns]);
+  useEffect(() => save("ai4all.image.messages", messages), [messages]);
 
-  // Persist the current image itself, for the same reason. A large photo's
-  // data URL can exceed the localStorage quota — if so, the image just
-  // won't survive a tab switch (same as before), but nothing breaks.
+  // Bring back the attached picture after a tab switch
   useEffect(() => {
+    let dataUrl: string | null = null;
+    try { dataUrl = localStorage.getItem("ai4all.image.dataUrl"); } catch { /* ignore */ }
+    if (!dataUrl) return;
+    const name = (() => { try { return localStorage.getItem("ai4all.image.name") || "image"; } catch { return "image"; } })();
+    dataUrlToFile(dataUrl, name).then((f) => setFiles([f])).catch(() => {});
+  }, []);
+
+  function handleFilesChange(next: File[]) {
+    const picture = next.at(0);
+    if (picture !== files.at(0)) {
+      conversation.current = EMPTY;
+      save("ai4all.image.conversation", EMPTY);
+    }
+    setFiles(next);
+    // A large photo's data URL can exceed the localStorage quota: it then
+    // just won't survive a tab switch
     try {
-      if (imageDataUrl) {
-        localStorage.setItem("ai4all.image.dataUrl", imageDataUrl);
-        localStorage.setItem("ai4all.image.name", imageName);
-      } else {
+      if (!picture) {
         localStorage.removeItem("ai4all.image.dataUrl");
         localStorage.removeItem("ai4all.image.name");
+        return;
       }
-    } catch { /* quota exceeded */ }
-  }, [imageDataUrl, imageName]);
-
-  function selectImage(f: File) {
-    readFileAsDataUrl(f)
+    } catch { return; }
+    readFileAsDataUrl(picture)
       .then((dataUrl) => {
-        setImageDataUrl(dataUrl);
-        setImageName(f.name);
+        try {
+          localStorage.setItem("ai4all.image.dataUrl", dataUrl);
+          localStorage.setItem("ai4all.image.name", picture.name);
+        } catch { /* quota exceeded */ }
       })
       .catch(() => {});
   }
 
-  // Paste an image (e.g. a screenshot of a PDF figure) directly into the pane.
-  // Window-level listener — the pane only mounts while its tab is active.
-  useEffect(() => {
-    function onPaste(e: ClipboardEvent) {
-      const items = e.clipboardData?.items;
-      if (!items) return;
-      for (const item of Array.from(items)) {
-        if (item.type.startsWith("image/")) {
-          const f = item.getAsFile();
-          if (f) {
-            selectImage(f);
-            e.preventDefault();
-            return;
-          }
-        }
-      }
+  async function handleSend(text: string) {
+    const prompt = text.trim();
+    if (!prompt || !model || isStreaming) return;
+    const picture = files.at(0);
+    setMessages((m) => [...m, { role: "user", text: prompt, files: picture ? [picture.name] : undefined }]);
+    if (!picture) {
+      setMessages((m) => [...m, { role: "bot", text: "Attach a picture first: 📎 Attach, or paste or drop it here." }]);
+      return;
     }
-    window.addEventListener("paste", onPaste);
-    return () => window.removeEventListener("paste", onPaste);
-  }, []);
 
-  function handleDrop(e: React.DragEvent) {
-    e.preventDefault();
-    const f = Array.from(e.dataTransfer.files).find((x) =>
-      x.type.startsWith("image/"),
-    );
-    if (f) selectImage(f);
-  }
-
-  const activeModel = model;
-
-  async function handleAnalyze() {
-    if (!imageDataUrl || !activeModel || !prompt.trim()) return;
-
-    const currentPrompt = prompt.trim();
-    const imageFile = await dataUrlToFile(imageDataUrl, imageName);
-
-    // Add new turn and get its index
-    setTurns((prev) => [...prev, { prompt: currentPrompt, response: "" }]);
     setIsStreaming(true);
-
-    // Use a ref-like approach: accumulate response locally, then update state
-    let accumulatedResponse = "";
-
+    let acc = "";
     try {
       await streamImageAnalysis(
-        { prompt: currentPrompt, model: activeModel, image: imageFile },
-        (delta: string) => {
-          accumulatedResponse += delta;
-          // Update the last turn's response
-          setTurns((prev) => {
-            const next = [...prev];
-            const lastIndex = next.length - 1;
-            if (lastIndex >= 0) {
-              next[lastIndex] = { ...next[lastIndex], response: accumulatedResponse };
-            }
-            return next;
+        {
+          prompt,
+          model,
+          image: picture,
+          history: conversation.current.turns,
+          prevPromptTokens: conversation.current.promptTokens,
+        },
+        (delta) => {
+          acc += delta;
+          setStatusText(null);
+          // A user message was just appended, so any bot tail is this turn's
+          setMessages((m) => {
+            const base = m.at(-1)?.role === "bot" ? m.slice(0, -1) : m;
+            return [...base, { role: "bot", text: acc }];
           });
         },
         setStatusText,
-        (metrics) => {
-          setTurns((prev) => {
-            const next = [...prev];
-            const lastIndex = next.length - 1;
-            if (lastIndex >= 0 && accumulatedResponse) next[lastIndex] = { ...next[lastIndex], metrics };
-            return next;
+        (metrics, promptTokens) => {
+          if (!acc) return;
+          setMessages((m) => {
+            const last = m.at(-1);
+            return last?.role === "bot" ? [...m.slice(0, -1), { ...last, metrics }] : m;
           });
+          conversation.current = {
+            turns: [...conversation.current.turns, { role: "user", content: prompt }, { role: "assistant", content: acc }],
+            promptTokens,
+          };
+          save("ai4all.image.conversation", conversation.current);
         },
       );
     } catch (err) {
       console.error(err);
-      setTurns((prev) => {
-        const next = [...prev];
-        const lastIndex = next.length - 1;
-        if (lastIndex >= 0) {
-          next[lastIndex] = {
-            prompt: currentPrompt,
-            response: err instanceof ApiError
-              ? err.message
-              : "Sorry, something went wrong while analyzing the image.",
-          };
-        }
-        return next;
-      });
+      setMessages((m) => [...m, {
+        role: "bot",
+        text: err instanceof ApiError ? err.message : "Sorry, something went wrong while analyzing the image.",
+      }]);
     } finally {
       setIsStreaming(false);
       setStatusText(null);
@@ -175,110 +148,26 @@ export default function ImageAnalysisPane({ model }: Props) {
   }
 
   return (
-    <div
-      onDrop={handleDrop}
-      onDragOver={(e) => e.preventDefault()}
-      style={{
-        display: "grid",
-        gridTemplateRows: "auto auto 1fr",
-        gap: 12,
-        height: "100%",
-        minHeight: 0,
-      }}
-    >
+    <div style={{ display: "grid", gridTemplateRows: "auto 1fr auto", gap: 12, height: "100%", minHeight: 0 }}>
       <div className="panel">
-        <div
-          className="panel-body"
-          style={{
-            display: "flex",
-            justifyContent: "space-between",
-            alignItems: "center",
-            flexWrap: "wrap",
-            gap: 8,
-          }}
-        >
-          <div>
-            <div style={{ fontWeight: 500 }}>Image analysis</div>
-            <div style={{ fontSize: 12, opacity: 0.8 }}>
-              Model: {activeModel || "loading default model…"}
-            </div>
-            <div style={{ fontSize: 11, opacity: 0.7 }}>
-              Tip: paste (Ctrl+V) or drag &amp; drop an image — e.g. a screenshot
-              of a figure from a PDF.
-            </div>
-          </div>
-          <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
-            <input
-              type="file"
-              accept="image/*"
-              onChange={(e) => {
-                const f = e.target.files?.[0];
-                if (f) selectImage(f);
-              }}
-            />
-            <button type="button" onClick={handleAnalyze} disabled={!imageDataUrl || !activeModel}>
-              Analyze image
-            </button>
-          </div>
+        <div className="panel-body">
+          <div style={{ fontWeight: 500 }}>Image analysis</div>
+          <div style={{ fontSize: 12, opacity: 0.8 }}>Model: {model || "loading default model…"}</div>
         </div>
       </div>
 
-      {imageDataUrl && (
-        <div className="panel">
-          <div className="panel-body" style={{ display: "flex", justifyContent: "center" }}>
-            <img
-              src={imageDataUrl}
-              alt="Selected"
-              style={{ maxHeight: 200, maxWidth: "100%", objectFit: "contain" }}
-            />
-          </div>
-        </div>
-      )}
+      <ChatHistory messages={messages} isStreaming={isStreaming} />
 
-      <div className="panel">
-        <div className="panel-body" style={{ height: "100%", overflow: "auto" }}>
-          <div style={{ marginBottom: 8 }}>
-            <label style={{ fontSize: 12, display: "block", marginBottom: 4 }}>
-              Prompt
-            </label>
-            <textarea
-              style={{ width: "100%", minHeight: 60 }}
-              value={prompt}
-              onChange={(e) => setPrompt(e.target.value)}
-              placeholder="Ask the model about the image…"
-            />
-          </div>
-          <div>
-            <div style={{ fontWeight: 500, marginBottom: 4 }}>Answer</div>
-            <div className="chat-history" style={{ maxHeight: 260 }}>
-              {turns.map((t, idx) => (
-                <div key={idx} className="chat-bubble bot">
-                  <div className="bubble">
-                    <strong style={{ display: "block", marginBottom: 4 }}>
-                      Prompt: {t.prompt}
-                    </strong>
-                    <div>{t.response || (idx === turns.length - 1 && isStreaming ? (statusText ?? "…") : "")}</div>
-                    {t.metrics && (
-                      <div className="inference-metrics">
-                        <span title="Energy consumption">⚡ {formatEnergy(t.metrics.energy_wh)}</span>
-                        <CloudEstimate wh={t.metrics.cloud_wh} />
-                      </div>
-                    )}
-                  </div>
-                </div>
-              ))}
-              {turns.length === 0 && (
-                <div className="chat-bubble bot">
-                  <div className="bubble">
-                    Upload an image, write a prompt, and click <strong>Analyze image</strong> to
-                    see the model's description here.
-                  </div>
-                </div>
-              )}
-            </div>
-          </div>
-        </div>
-      </div>
+      <Composer
+        onSend={handleSend}
+        disabled={isStreaming}
+        placeholder="Ask about the picture…"
+        statusText={statusText}
+        files={files}
+        onFilesChange={handleFilesChange}
+        accept="image/*"
+        multiple={false}
+      />
     </div>
   );
 }

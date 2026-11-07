@@ -158,16 +158,23 @@ export function streamChat(
   });
 }
 
+/* An earlier question or answer about the same picture */
+export type ImageTurn = { role: "user" | "assistant"; content: string };
+
 export function streamImageAnalysis(
-  { prompt, model, image }: { prompt: string; model: string; image: File },
+  { prompt, model, image, history = [], prevPromptTokens = 0 }: {
+    prompt: string; model: string; image: File; history?: ImageTurn[]; prevPromptTokens?: number;
+  },
   onDelta: (text: string) => void,
   onStatus?: (text: string) => void,
-  onDone?: (metrics: InferenceMetrics) => void,
+  onDone?: (metrics: InferenceMetrics, promptTokens: number) => void,
 ) {
   const body = new FormData();
   body.append("prompt", prompt);
   body.append("model", model);
   body.append("image", image);
+  body.append("history", JSON.stringify(history));
+  body.append("prev_prompt_tokens", String(prevPromptTokens));
   return apiFetch(`/api/image/analyze`, { method: "POST", body }).then(async (res) => {
     if (!res.ok) throw await errorFrom(res);
     await readEvents(res, (payload) => {
@@ -179,7 +186,7 @@ export function streamImageAnalysis(
           inference_time_ms: payload.inference_time_ms,
           energy_wh: payload.energy_wh ?? 0,
           cloud_wh: payload.cloud_wh,
-        });
+        }, payload.prompt_tokens ?? 0);
       }
     });
   });
@@ -406,6 +413,18 @@ export type AgentEvent =
  * Stream the coding agent's response as SSE events.
  * Returns an abort function.
  */
+/* Code tab and Agent mode: save attachments in the agent's folder
+   (agent_files/), and add a line to the prompt saying where they are */
+export async function withAgentFiles(prompt: string, files: File[]): Promise<string> {
+  if (!files.length) return prompt;
+  const body = new FormData();
+  files.forEach((f) => body.append("files", f));
+  const res = await apiFetch(`/api/agent/files`, { method: "POST", body });
+  if (!res.ok) throw await errorFrom(res);
+  const { paths } = (await res.json()) as { paths: string[] };
+  return `${prompt}\n\nAttached files, in your working folder: ${paths.join(", ")}`;
+}
+
 export function streamAgentChat(
   opts: { prompt: string; model: string },
   onEvent: (event: AgentEvent) => void,

@@ -46,6 +46,29 @@ and people. It's set in `backend/utilities/main_model.py` and `backend/configs/m
 and stays loaded in memory for an hour after the last prompt (`UNESS_KEEP_ALIVE` in
 `backend/.env`). Document search also uses the small `nomic-embed-text` model.
 
+### Attaching files
+
+Every mode has the same prompt box: 📎 **Attach**, or paste or drop files onto it, then type and
+press Enter. Attached files show as chips above the box, and their names under the message.
+
+| Mode | Takes |
+|------|-------|
+| Chat, Web | Documents (PDF, Word, text, Markdown, CSV), kept for later questions ("stored docs"), and pictures, seen with that question |
+| Image | One picture, which stays attached so you can ask follow-up questions about it |
+| Code | Any file, saved in `agent_files/` in the agent's folder (this Mac only) |
+
+Pictures inside documents are read too:
+
+- When a PDF or Word file is attached, the model looks once at each page with a chart, diagram
+  or photo (or each picture, in Word) and writes a description of it into the document, with
+  its page. Scanned pages are transcribed. Document search then finds figures like any text.
+- That takes about 10–15 seconds and 100–150 mWh per figure page, charged to the person who
+  attached the file. At most 10 per document (`UNESS_MAX_FIGURE_PAGES` in `backend/.env`); the
+  rest are noted.
+- When a question needs detail the description doesn't have (an exact value, a small label),
+  the model looks at the page itself ("Looking at page 3 of report.pdf"), at most twice per
+  answer. PDFs are kept beside the document index for this and removed with it.
+
 ## Manual Setup (Developers)
 
 If you prefer to set things up manually:

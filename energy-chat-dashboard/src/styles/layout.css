@@ -1065,6 +1065,79 @@ body {
 }
 
 /* ── Input Controls Row ── */
+.chat-input-card.dragging {
+    border-color: var(--color-accent);
+}
+
+.composer-status {
+    padding: 6px 14px 0;
+    font-size: 12px;
+    font-style: italic;
+    color: var(--color-text-dim);
+}
+
+.composer-files {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    padding: 10px 14px 0;
+}
+
+.composer-file {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    max-width: 240px;
+    padding: 4px 6px 4px 4px;
+    border: 1px solid var(--color-border);
+    border-radius: var(--radius-sm);
+    font-size: var(--font-size-sm);
+    color: var(--color-text);
+}
+
+.composer-thumb {
+    width: 32px;
+    height: 32px;
+    object-fit: cover;
+    border-radius: 4px;
+}
+
+.composer-file-icon {
+    width: 32px;
+    text-align: center;
+}
+
+.composer-file-name {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    min-width: 0;
+}
+
+.composer-file-remove {
+    border: none;
+    background: none;
+    padding: 0 2px;
+    color: var(--color-text-dim);
+    cursor: pointer;
+    font: inherit;
+}
+
+.composer-file-remove:hover {
+    color: var(--color-danger);
+}
+
+.bubble-files {
+    margin-top: 6px;
+    font-size: var(--font-size-sm);
+    opacity: 0.75;
+}
+
+.composer-stored {
+    font-size: 11px;
+    color: var(--color-text-dim);
+}
+
 .chat-input-controls {
     display: flex;
     align-items: center;

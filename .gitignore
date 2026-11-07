@@ -162,3 +162,6 @@ logs/
 *.tmp
 *.temp
 *~
+
+# Files attached in the Code tab, for the agent to read
+agent_files/

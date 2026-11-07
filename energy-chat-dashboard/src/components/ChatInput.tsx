@@ -1,8 +1,8 @@
 import React, { useState, useRef, useEffect } from "react";
 
-type Props = { onSend: (text: string) => void; disabled?: boolean };
+type Props = { onSend: (text: string) => void; disabled?: boolean; placeholder?: string };
 
-export default function ChatInput({ onSend, disabled = false }: Props) {
+export default function ChatInput({ onSend, disabled = false, placeholder = "Message Uness…" }: Props) {
     const [text, setText] = useState("");
     const textareaRef = useRef<HTMLTextAreaElement | null>(null);
 
@@ -25,10 +25,15 @@ export default function ChatInput({ onSend, disabled = false }: Props) {
         }
     }
 
-    // Auto-resize
+    // Auto-resize. Empty, it's one line: measured while the page is hidden or
+    // narrow, the placeholder wraps and would leave the box tall
     useEffect(() => {
         const el = textareaRef.current;
         if (!el) return;
+        if (!text) {
+            el.style.height = "";
+            return;
+        }
         el.style.height = "0px";
         el.style.height = el.scrollHeight + "px";
     }, [text]);
@@ -38,7 +43,7 @@ export default function ChatInput({ onSend, disabled = false }: Props) {
             <textarea
                 ref={textareaRef}
                 className="chat-text"
-                placeholder={disabled ? "Waiting for model…" : "Message Uness…"}
+                placeholder={disabled ? "Waiting for model…" : placeholder}
                 value={text}
                 onChange={(e) => setText(e.target.value)}
                 onKeyDown={handleKeyDown}

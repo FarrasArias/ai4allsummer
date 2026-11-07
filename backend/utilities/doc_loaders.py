@@ -2,10 +2,10 @@
 """
 Shared document text extraction for the chat and web modes.
 
-Extracts TEXT ONLY — images and graphics in documents are deliberately not
-processed (energy policy: vision inference is explicit and user-initiated via
-the Image tab). When figures are detected, an inline note is appended so the
-model can point the user at them.
+Extracts the text. Figures are read separately, once, by doc_figures.py: pass
+its descriptions as `figures` and they're added to the text of the page (or,
+for Word files, the end of the document) they belong to. Pictures that weren't
+read get a short note instead, so the model knows they're there.
 
 The unit of output is a segment: (page_number | None, text). PDFs produce one
 segment per page so retrieval excerpts can cite page numbers; other formats
@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import logging
 from pathlib import Path
-from typing import List, Optional, Tuple
+from typing import Dict, List, Optional, Tuple
 
 import PyPDF2
 import docx
@@ -25,49 +25,60 @@ import pandas as pd
 logger = logging.getLogger(__name__)
 
 Segment = Tuple[Optional[int], str]
+Figures = Dict[int, Tuple[str, str]]  # page or picture number -> (kind, description)
+
+_LABELS = {"figure": "Figure on page {n}", "scanned": "Scanned page {n}", "picture": "Picture {n}"}
 
 
-def load_pdf_segments(pdf_path: str) -> List[Segment]:
-    """Extract per-page text from a PDF, flagging (but not processing) figures."""
+def _figure_text(number: int, kind: str, description: str) -> str:
+    label = _LABELS.get(kind, _LABELS["figure"]).format(n=number)
+    return f"\n\n[{label}, as read by the model]\n{description}"
+
+
+def load_pdf_segments(pdf_path: str, figures: Optional[Figures] = None) -> List[Segment]:
+    """Extract per-page text from a PDF, with the descriptions of its figures."""
+    figures = figures or {}
     segments: List[Segment] = []
     with open(pdf_path, "rb") as file:
         reader = PyPDF2.PdfReader(file)
         for page_num, page in enumerate(reader.pages, start=1):
             page_text = page.extract_text() or ""
 
-            # Detect images but do NOT process them (see module docstring)
-            try:
-                image_count = len(page.images)
-            except Exception:
-                image_count = 0
-            if image_count:
-                page_text += (
-                    f"\n[Note: page {page_num} contains {image_count} "
-                    f"figure(s)/graphic(s). They are not read in chat — "
-                    f"use the Image tool to analyze them.]"
-                )
+            kind, description = figures.get(page_num, (None, ""))
+            if kind == "unread":
+                # Past doc_figures.MAX_FIGURE_PAGES: there, but not described
+                page_text += f"\n[Note: page {page_num} has a figure that wasn't read; it can be looked at.]"
+            elif kind:
+                page_text += _figure_text(page_num, kind, description)
+            else:
+                try:
+                    image_count = len(page.images)
+                except Exception:
+                    image_count = 0
+                if image_count:
+                    page_text += f"\n[Note: page {page_num} contains {image_count} picture(s) that weren't read.]"
 
             if page_text.strip():
                 segments.append((page_num, page_text))
     return segments
 
 
-def load_docx_text(docx_path: str) -> str:
-    """Extract text from a DOCX file, flagging (but not processing) images."""
+def load_docx_text(docx_path: str, figures: Optional[Figures] = None) -> str:
+    """Extract text from a DOCX file, with the descriptions of its pictures."""
     doc = docx.Document(docx_path)
     text = "\n\n".join(
         paragraph.text for paragraph in doc.paragraphs if paragraph.text
     )
-    try:
-        image_count = len(doc.inline_shapes)
-    except Exception:
-        image_count = 0
-    if image_count:
-        text += (
-            f"\n\n[Note: this document contains {image_count} embedded "
-            f"image(s). They are not read in chat — use the Image tool to "
-            f"analyze them.]"
-        )
+    if figures:
+        for number, (kind, description) in sorted(figures.items()):
+            text += _figure_text(number, kind, description)
+    else:
+        try:
+            image_count = len(doc.inline_shapes)
+        except Exception:
+            image_count = 0
+        if image_count:
+            text += f"\n\n[Note: this document contains {image_count} picture(s) that weren't read.]"
     return text
 
 
@@ -99,21 +110,21 @@ def load_csv_text(csv_path: str) -> str:
     return text
 
 
-def extract_document(file_path: str) -> List[Segment]:
+def extract_document(file_path: str, figures: Optional[Figures] = None) -> List[Segment]:
     """
     Extract a document into segments by file type.
 
     Supports .pdf (per-page segments), .docx/.doc, .txt, .md/.markdown, .csv
-    (single segment).
+    (single segment). `figures` are doc_figures.describe()'s descriptions.
     Raises ValueError for unsupported types.
     """
     path = Path(file_path)
     suffix = path.suffix.lower()
 
     if suffix == ".pdf":
-        return load_pdf_segments(str(path))
+        return load_pdf_segments(str(path), figures)
     if suffix in (".docx", ".doc"):
-        return [(None, load_docx_text(str(path)))]
+        return [(None, load_docx_text(str(path), figures))]
     # Markdown is plain text — same loader. Conduct logs are .md, and the
     # knowledge layer indexes them like any other source document.
     if suffix in (".txt", ".md", ".markdown"):
