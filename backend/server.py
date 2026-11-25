@@ -118,6 +118,7 @@ from utilities.ollama_utils import extract_model_names
 from utilities.power_usage import get_default_power_usages
 from utilities import conduct_store
 from utilities import about_store
+from utilities import study_log
 
 # Shared chat engine with memory + doc window
 from chat_core import OllamaChat
@@ -132,6 +133,52 @@ REPORTS_DIR = "reports"
 # Uploads with these extensions are treated as vision inputs for the chat
 # model rather than as text documents
 IMAGE_UPLOAD_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp"}
+
+# Pictures are shrunk to this longest side, px, before the model sees them.
+# Reading a picture is most of an image question's time and energy (about
+# 95 tokens/s); a phone photo at full size took over a minute, and this
+# still reads small text in screenshots.
+VISION_MAX_SIDE = 1536
+
+
+def _vision_image(data: bytes) -> str:
+    """An uploaded picture as base64 for the model: turned upright (phone
+    photos store their rotation separately) and shrunk if large. If it can't
+    be read as a picture, it goes as it came, and the model says so."""
+    from PIL import Image, ImageOps
+
+    try:
+        img = Image.open(io.BytesIO(data))
+        img = ImageOps.exif_transpose(img)
+        if max(img.size) > VISION_MAX_SIDE:
+            img.thumbnail((VISION_MAX_SIDE, VISION_MAX_SIDE))
+        out = io.BytesIO()
+        if img.mode in ("RGBA", "LA", "P") or (img.format or "").upper() == "PNG":
+            img.save(out, "PNG")
+        else:
+            img.convert("RGB").save(out, "JPEG", quality=90)
+        return base64.b64encode(out.getvalue()).decode("ascii")
+    except Exception:
+        return base64.b64encode(data).decode("ascii")
+
+
+def _split_uploads(files, upload_dir) -> tuple[List[str], List[str], List[dict]]:
+    """Attachments → (pictures as base64, saved document paths, what was
+    attached, for the study record)."""
+    images_b64: List[str] = []
+    docs: List[str] = []
+    info: List[dict] = []
+    for f in files or []:
+        name = clean_filename(f.filename)
+        if os.path.splitext(name)[1].lower() in IMAGE_UPLOAD_EXTS:
+            data = read_upload(f)
+            images_b64.append(_vision_image(data))
+            info.append({"name": name, "size": len(data), "kind": "picture"})
+        else:
+            path = save_upload(f, upload_dir)
+            docs.append(str(path))
+            info.append({"name": name, "size": path.stat().st_size, "kind": "document"})
+    return images_b64, docs, info
 os.makedirs(CHAT_DIR, exist_ok=True)
 os.makedirs(IMG_DIR, exist_ok=True)
 os.makedirs(REPORTS_DIR, exist_ok=True)
@@ -306,6 +353,10 @@ def create_model(name: str = Form(...), modelfile: str = Form(...)):
 
 from typing import Dict
 
+# The model menu's names when configs/models.json has no "menu" list. The
+# first is the one that really runs.
+MOCK_MODEL_MENU = [MAIN_MODEL, "gpt-oss:20b", "gemma3:27b", "llama3.3:70b"]
+
 @app.get("/api/modes/default-models")
 def get_mode_defaults():
     """
@@ -339,6 +390,10 @@ def get_mode_defaults():
         "image": info(config.get("image", {}).get("default", IMAGE_DEFAULT_MODEL)),
         "web": info(config.get("web", {}).get("default", WEB_DEFAULT_MODEL)),
         "image_gen": info(config.get("image_gen", {}).get("default", IMGGEN_DEFAULT_MODEL)),
+        # The model menu at the top of the app is a mock-up: people can pick
+        # any of these names, and every answer still comes from the model
+        # above. Which name they picked goes in the study record.
+        "menu": [m for m in config.get("menu", MOCK_MODEL_MENU) if isinstance(m, str)] or [chat_default],
     }
 
 
@@ -377,26 +432,22 @@ def chat(
     model: str = Form(...),
     thinking_mode: str = Form("fast"),
     files: Optional[List[UploadFile]] = File(None),
+    shown_model: str = Form(""),
     user: User = Depends(current_user),
 ) -> StreamingResponse:
     """
     Streams text chunks as Server-Sent Events (text/event-stream).
-    Endpoint signature and path remain unchanged.
+    shown_model: the name picked in the model menu, which is a mock-up: every
+    answer comes from `model`. Kept in the study record.
     """
 
     ticket = QUEUE.enter(user.id, "a chat")
 
     # Images become vision inputs for this prompt; other files are added to
     # the model's document context (RAG-indexed)
-    context_files: List[str] = []
-    images_b64: List[str] = []
     upload_dir = new_upload_dir(paths_for(user).uploads / "chat") if files else None
     try:
-        for f in files or []:
-            if os.path.splitext(clean_filename(f.filename))[1].lower() in IMAGE_UPLOAD_EXTS:
-                images_b64.append(base64.b64encode(read_upload(f)).decode("ascii"))
-            else:
-                context_files.append(str(save_upload(f, upload_dir)))
+        images_b64, context_files, attached = _split_uploads(files, upload_dir)
 
         # Get or create the chat engine for this model
         engine = CHAT_ENGINES.get(user, model)
@@ -415,16 +466,20 @@ def chat(
         meter.start()
         doc_tokens = {"input": 0, "output": 0}
         answered = False
+        turn = study_log.Turn(user, "chat", prompt, attached, shown_model, model,
+                              deep_think=thinking_mode == "deep")
 
         try:
             # Load uploaded docs into the engine's document window, once
             # it's our turn
             for event in _read_documents(engine, context_files, model, doc_tokens):
                 if "status" in event:
+                    turn.note(event["status"])
                     yield f"data: {json.dumps({'status': event['status']})}\n\n".encode("utf-8")
                     meter.sample()
                 elif "failed" in event:
                     # Non-fatal: we log, but still attempt to answer the prompt
+                    turn.note(f"Could not load {event['failed']}")
                     print(f"Error loading document {event['failed']}: {event['error']}")
 
             for chunk in engine.stream_chat(
@@ -434,14 +489,29 @@ def chat(
             ):
                 # str chunks are response text; dict chunks are progress
                 # events like {"status": "Searching your documents…"}
-                payload = chunk if isinstance(chunk, dict) else {"delta": chunk}
+                if isinstance(chunk, dict):
+                    if "replace" in chunk:
+                        turn.replace(chunk["replace"])
+                    turn.note(chunk.get("status", ""))
+                    payload = chunk
+                else:
+                    turn.text(chunk)
+                    payload = {"delta": chunk}
                 yield f"data: {json.dumps(payload)}\n\n".encode("utf-8")
                 meter.sample()
             answered = True
         except Exception as e:
+            turn.fail(str(e))
             yield f"data: {json.dumps({'error': str(e)})}\n\n".encode("utf-8")
         finally:
             energy_wh, inference_time_ms = meter.finish()
+            n_in = engine.answer_tokens["input"] + doc_tokens["input"]
+            n_out = engine.answer_tokens["output"] + doc_tokens["output"]
+            cloud_wh = cloud_estimate.estimate_wh(n_in, n_out) if answered else None
+            if not answered and turn.error is None:
+                turn.fail("Stopped before the answer finished")
+            turn.finish(energy_wh=energy_wh, cloud_wh=cloud_wh,
+                        input_tokens=n_in, output_tokens=n_out)
 
             done_payload = {
                 "done": True,
@@ -450,10 +520,7 @@ def chat(
                 "input_tokens": engine._last_prompt_eval_count,
                 "output_tokens": engine._last_eval_count,
                 "user_prompt_tokens": engine._last_user_prompt_tokens,
-                "cloud_wh": cloud_estimate.estimate_wh(
-                    engine.answer_tokens["input"] + doc_tokens["input"],
-                    engine.answer_tokens["output"] + doc_tokens["output"],
-                ) if answered else None,
+                "cloud_wh": cloud_wh,
             }
             yield f"data: {json.dumps(done_payload)}\n\n".encode("utf-8")
 
@@ -536,6 +603,91 @@ def vibe_code(
     finally:
         QUEUE.release(ticket)
 
+@app.post("/api/vibe/chat")
+def vibe_chat(
+    prompt: str = Form(...),
+    model: str = Form(...),
+    thinking_mode: str = Form("fast"),
+    files: Optional[List[UploadFile]] = File(None),
+    shown_model: str = Form(""),
+    user: User = Depends(current_user),
+) -> StreamingResponse:
+    """The Code tab for people online: a coding assistant that writes and
+    explains code. Unlike the agent (/api/agent/chat, at the Mac only) it has
+    no tools: it can't open files or run anything on this Mac. Attached text
+    and code files join its context. Streams like /api/chat."""
+    ticket = QUEUE.enter(user.id, "a code request")
+    upload_dir = new_upload_dir(paths_for(user).uploads / "vibe") if files else None
+    notes: List[str] = []
+    attached: List[dict] = []
+    try:
+        engine = VIBE_ENGINES.get(user, model)
+        for f in files or []:
+            path = save_upload(f, upload_dir)
+            attached.append({"name": path.name, "size": path.stat().st_size, "kind": "file"})
+            try:
+                added = engine.add_file(str(path))
+                if added["cut"]:
+                    notes.append(f"{path.name} is long: only its start is included")
+            except Exception as e:
+                notes.append(f"Skipped {path.name}: {e}")
+    except BaseException:
+        QUEUE.release(ticket)
+        if upload_dir:
+            remove_dir(upload_dir)
+        raise
+
+    def _gen():
+        _last_model[user.id] = model
+        meter = EnergyMeter(user, model, "code")
+        meter.start()
+        turn = study_log.Turn(user, "code", prompt, attached, shown_model, model,
+                              deep_think=thinking_mode == "deep")
+        answered = False
+        try:
+            for note in notes:
+                turn.note(note)
+                yield f"data: {json.dumps({'status': note})}\n\n".encode("utf-8")
+            for piece in engine.stream_code(prompt, think=thinking_mode == "deep"):
+                if isinstance(piece, dict):  # {"replace": text}
+                    turn.replace(piece["replace"])
+                    payload = piece
+                else:
+                    turn.text(piece)
+                    payload = {"delta": piece}
+                yield f"data: {json.dumps(payload)}\n\n".encode("utf-8")
+                meter.sample()
+            answered = True
+        except Exception as e:
+            turn.fail(str(e))
+            yield f"data: {json.dumps({'error': str(e)})}\n\n".encode("utf-8")
+        finally:
+            energy_wh, inference_time_ms = meter.finish()
+            tokens = engine.answer_tokens
+            cloud_wh = cloud_estimate.estimate_wh(tokens["input"], tokens["output"]) if answered else None
+            if not answered and turn.error is None:
+                turn.fail("Stopped before the answer finished")
+            turn.finish(energy_wh=energy_wh, cloud_wh=cloud_wh,
+                        input_tokens=tokens["input"], output_tokens=tokens["output"])
+            done = {
+                "done": True, "energy_wh": energy_wh, "inference_time_ms": inference_time_ms,
+                "input_tokens": tokens["input"], "output_tokens": tokens["output"], "cloud_wh": cloud_wh,
+            }
+            yield f"data: {json.dumps(done)}\n\n".encode("utf-8")
+
+    return queued_response(
+        ticket, _gen, _chat_event,
+        cleanup=(lambda: remove_dir(upload_dir)) if upload_dir else None,
+    )
+
+
+@app.get("/api/vibe/files")
+def vibe_files(model: str = "", user: User = Depends(current_user)):
+    """Files attached in the Code tab that its assistant still holds."""
+    engine = VIBE_ENGINES.peek(user, model) if model else None
+    return {"files": list(engine.loaded_files) if engine else []}
+
+
 @app.post("/api/vibe/reset")
 def reset_vibe(model: str = Form(...), user: User = Depends(current_user)):
     """
@@ -557,6 +709,7 @@ def web_chat_endpoint(
     prompt: str = Form(...),
     model: str = Form(...),
     files: Optional[List[UploadFile]] = File(None),
+    shown_model: str = Form(""),
     user: User = Depends(current_user),
 ):
     """
@@ -570,16 +723,10 @@ def web_chat_endpoint(
     ticket = QUEUE.enter(user.id, "a web search")
 
     # Images go with this question; documents are indexed once it's our turn
-    images_b64: List[str] = []
-    saved_docs: List[str] = []
     upload_dir = new_upload_dir(paths_for(user).uploads / "web") if files else None
     try:
         session = WEB_SESSIONS.get(user, model)
-        for f in files or []:
-            if os.path.splitext(clean_filename(f.filename))[1].lower() in IMAGE_UPLOAD_EXTS:
-                images_b64.append(base64.b64encode(read_upload(f)).decode("ascii"))
-            else:
-                saved_docs.append(str(save_upload(f, upload_dir)))
+        images_b64, saved_docs, attached = _split_uploads(files, upload_dir)
     except BaseException:
         QUEUE.release(ticket)
         if upload_dir:
@@ -593,6 +740,8 @@ def web_chat_endpoint(
         meter = EnergyMeter(user, model, "web")
         meter.start()
         doc_tokens = {"input": 0, "output": 0}
+        turn = study_log.Turn(user, "web", prompt, attached, shown_model, model)
+        finished = False
         try:
             for event in _read_documents(session, saved_docs, model, doc_tokens):
                 if "status" in event:
@@ -602,17 +751,32 @@ def web_chat_endpoint(
                     note = f"Loaded {event['loaded']}" + (f" ({chunks} sections indexed)" if chunks else "")
                 else:
                     note = f"Could not load {event['failed']}: {event['error']}"
+                turn.note(note)
                 yield f"data: {json.dumps({'type': 'status', 'text': note})}\n\n".encode("utf-8")
                 meter.sample()
             for event in session.ask_events(prompt, images_b64 or None):
+                kind = event.get("type")
+                if kind == "assistant":
+                    # Each step's text is shown as its own paragraph
+                    turn.text(("\n\n" if turn.parts else "") + event.get("content", ""))
+                elif kind == "status":
+                    turn.note(event.get("text", ""))
+                elif kind == "error":
+                    turn.fail(event.get("error", ""))
                 yield f"data: {json.dumps(event)}\n\n".encode("utf-8")
                 meter.sample()
+            finished = True
         except Exception as e:
+            turn.fail(str(e))
             yield f"data: {json.dumps({'type': 'error', 'error': str(e)})}\n\n".encode("utf-8")
         finally:
             energy_wh, inference_time_ms = meter.finish()
             n_in = session.answer_tokens["input"] + doc_tokens["input"]
             n_out = session.answer_tokens["output"] + doc_tokens["output"]
+            if not finished and turn.error is None:
+                turn.fail("Stopped before the answer finished")
+            turn.finish(energy_wh=energy_wh, cloud_wh=cloud_estimate.estimate_wh(n_in, n_out),
+                        input_tokens=n_in, output_tokens=n_out)
             done = {
                 "type": "done", "energy_wh": energy_wh, "inference_time_ms": inference_time_ms,
                 "input_tokens": n_in, "output_tokens": n_out,
@@ -873,93 +1037,8 @@ def reset_image_gen(model: str = Form(...), user: User = Depends(current_user)):
 
 
 # -----------------------------
-# Image analysis (streaming SSE)
-# -----------------------------
-@app.post("/api/image/analyze")
-def analyze_image(
-    prompt: str = Form(...),
-    model: str = Form(...),
-    image: UploadFile = File(...),
-    history: str = Form("[]"),
-    prev_prompt_tokens: int = Form(0),
-    user: User = Depends(current_user),
-) -> StreamingResponse:
-    """A question about an image. history: the earlier questions and answers
-    about this same image, as JSON [{role, content}], so follow-ups have
-    context; prev_prompt_tokens: the last answer's prompt_tokens, so only
-    what's new counts toward the GPT-4o comparison."""
-    # Base64 encode for Ollama multimodal endpoint. Kept in memory: a shared
-    # temp file would let two concurrent requests read each other's image.
-    b64 = base64.b64encode(read_upload(image)).decode()
-    try:
-        turns = [
-            {"role": t["role"], "content": str(t["content"])}
-            for t in json.loads(history or "[]")
-            if isinstance(t, dict) and t.get("role") in ("user", "assistant")
-        ][-12:]
-    except (json.JSONDecodeError, TypeError, KeyError):
-        turns = []
-    messages = turns + [{"role": "user", "content": prompt}]
-    # The image rides on the conversation's first question: each follow-up
-    # then starts with exactly what Ollama already read, image included
-    next(m for m in messages if m["role"] == "user")["images"] = [b64]
-    ticket = QUEUE.enter(user.id, "an image analysis")
-
-    def _gen():
-
-        meter = EnergyMeter(user, model, "image_analysis")
-        meter.start()
-        tokens = {"input": 0, "output": 0}
-        prompt_tokens = 0
-
-        try:
-            r = requests.post(
-                "http://localhost:11434/api/chat",
-                headers={
-                    "Content-Type": "application/json",
-                    "Accept": "application/json",
-                },
-                json={
-                    "model": model,
-                    "messages": messages,
-                    "stream": True,
-                    "think": False,
-                    "keep_alive": KEEP_ALIVE,
-                },
-                stream=True,
-                timeout=60,
-            )
-            r.raise_for_status()
-
-            for line in r.iter_lines():
-                if not line:
-                    continue
-                meter.sample()
-                try:
-                    payload = json.loads(line)
-                    if payload.get("done"):
-                        prompt_tokens = payload.get("prompt_eval_count") or 0
-                        tokens = {"input": cloud_estimate.new_tokens(prompt_tokens, prev_prompt_tokens),
-                                  "output": payload.get("eval_count") or 0}
-                    delta = (payload.get("message") or {}).get("content")
-                    if delta:
-                        yield f"data: {json.dumps({'delta': delta})}\n\n".encode("utf-8")
-                except json.JSONDecodeError:
-                    continue
-
-        except Exception as e:
-            yield f"data: {json.dumps({'error': str(e)})}\n\n".encode("utf-8")
-        finally:
-            energy_wh, inference_time_ms = meter.finish()
-            done_payload = {
-                "done": True, "energy_wh": energy_wh, "inference_time_ms": inference_time_ms,
-                "input_tokens": tokens["input"], "output_tokens": tokens["output"],
-                "prompt_tokens": prompt_tokens,
-                "cloud_wh": cloud_estimate.estimate_wh(tokens["input"], tokens["output"]),
-            }
-            yield f"data: {json.dumps(done_payload)}\n\n".encode("utf-8")
-
-    return queued_response(ticket, _gen, _chat_event)
+# Image analysis: asked in Chat (or Web) now, with the picture attached.
+# The Image tab and its /api/image/analyze were removed in November 2026.
 
 
 # -----------------------------
@@ -1297,10 +1376,13 @@ def me(request: Request):
         "user": _user_json(user),
         "local": local,
         "has_password": accounts.owner_has_password() if user.is_owner else True,
+        # Study participants: everything they do is recorded (study_log.py)
+        "recorded": study_log.is_recorded(user),
         "capabilities": {
-            # Agent mode and the Code tab run shell commands on this Mac (D13)
+            # Agent mode runs shell commands on this Mac (D13): at the Mac only.
+            # Online, the Code tab is a coding assistant without tools.
             "agent": local,
-            "code_tab": local,
+            "code_tab": True,
             "test_runner": local,
             "conduct_open": local,
             "manage_models": user.is_admin,
@@ -1314,11 +1396,13 @@ def auth_login(payload: dict, request: Request):
     if request.state.is_local:
         return JSONResponse({"error": "No sign-in is needed on this Mac."}, status_code=400)
     user, token = accounts.login(payload.get("username", ""), payload.get("password", ""), request.state.client_ip)
+    study_log.record(user, "sign_in")
     return _with_session(JSONResponse({"ok": True, "user": _user_json(user)}), request, token)
 
 
 @app.post("/api/auth/logout")
 def auth_logout(request: Request):
+    study_log.record(request.state.user, "sign_out")
     accounts.logout(session_token(request))
     response = JSONResponse({"ok": True})
     response.delete_cookie(SESSION_COOKIE, path="/")
@@ -1336,6 +1420,7 @@ def auth_invite_info(token: str):
 @app.post("/api/auth/invite/{token}")
 def auth_invite_accept(token: str, payload: dict, request: Request):
     user, session = accounts.accept_invite(token, payload.get("username", ""), payload.get("password", ""))
+    study_log.record(user, "account_created")
     return _with_session(JSONResponse({"ok": True, "user": _user_json(user)}), request, session)
 
 
@@ -1455,6 +1540,45 @@ def admin_energy_csv():
     name = f"uness-energy-{date.today().isoformat()}.csv"
     return Response(
         energy.csv_text(), media_type="text/csv",
+        headers={"Content-Disposition": f'attachment; filename="{name}"'},
+    )
+
+
+# -----------------------------
+# Study recording (utilities/study_log.py)
+# -----------------------------
+@app.post("/api/study/events")
+def study_events(payload: dict, user: User = Depends(current_user)):
+    """How a study participant uses the app, sent by their browser in small
+    batches. Ignored for everyone else."""
+    return {"ok": True, "kept": study_log.record_ui(user, payload.get("events"))}
+
+
+@app.get("/api/admin/study", dependencies=[Depends(require_admin)])
+def admin_study():
+    """Who has a study recording, with its size."""
+    return {"participants": study_log.participants()}
+
+
+@app.get("/api/admin/study/{username}.jsonl", dependencies=[Depends(require_admin)])
+def admin_study_log(username: str):
+    """One participant's full record: every event, one JSON object per line."""
+    path = study_log.path_for(username)
+    if not username.replace("-", "").replace("_", "").isalnum() or not path.is_file():
+        return JSONResponse({"error": "No recording for that person."}, status_code=404)
+    return FileResponse(path, media_type="application/x-ndjson",
+                        filename=f"uness-study-{username}-{date.today().isoformat()}.jsonl")
+
+
+@app.get("/api/admin/study.csv", dependencies=[Depends(require_admin)])
+def admin_study_csv(user: str = ""):
+    """Every recorded prompt and answer, for one participant or all of them."""
+    if user and not user.replace("-", "").replace("_", "").isalnum():
+        return JSONResponse({"error": "No recording for that person."}, status_code=404)
+    who = f"-{user}" if user else ""
+    name = f"uness-study-answers{who}-{date.today().isoformat()}.csv"
+    return Response(
+        study_log.turns_csv(user or None), media_type="text/csv",
         headers={"Content-Disposition": f'attachment; filename="{name}"'},
     )
 

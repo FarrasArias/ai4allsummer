@@ -118,29 +118,77 @@ export type InferenceMetrics = {
   cloud_wh?: number | null;
 };
 
+/* ── The model menu (a mock-up) ──
+   People pick a model name at the top of the app; every answer still comes
+   from the one model the server runs. The name picked is sent with each
+   prompt for the study record (backend/utilities/study_log.py). */
+const MODEL_CHOICE_KEY = "ai4all.modelChoice";
+
+export function getModelChoice(): string | null {
+  try { return localStorage.getItem(MODEL_CHOICE_KEY); } catch { return null; }
+}
+
+export function setModelChoice(name: string) {
+  try { localStorage.setItem(MODEL_CHOICE_KEY, name); } catch { /* ignore */ }
+}
+
+type AnswerRequest = { prompt: string; model: string; files?: File[]; thinkingMode?: ThinkingMode };
+
+function answerBody({ prompt, model, files, thinkingMode }: AnswerRequest): FormData {
+  const body = new FormData();
+  body.append("prompt", prompt);
+  body.append("model", model);
+  if (thinkingMode) body.append("thinking_mode", thinkingMode);
+  body.append("shown_model", getModelChoice() || model);
+  (files ?? []).forEach((f) => body.append("files", f));
+  return body;
+}
+
 export function streamChat(
-    {
-        prompt,
-        model,
-        files,
-        thinkingMode,
-    }: { prompt: string; model: string; files?: File[]; thinkingMode?: ThinkingMode },
+    request: AnswerRequest,
     onDelta: (text: string) => void,
     onComplete?: (metrics: InferenceMetrics) => void,
     onStatus?: (text: string) => void,
+    onReplace?: (text: string) => void,
 ): Promise<InferenceMetrics | undefined> {
-    const body = new FormData();
-    body.append("prompt", prompt);
-    body.append("model", model);
-    if (thinkingMode) body.append("thinking_mode", thinkingMode);
-    (files ?? []).forEach((f) => body.append("files", f));
+    return streamAnswer(`/api/chat`, request, onDelta, onComplete, onStatus, onReplace);
+}
 
-    return apiFetch(`/api/chat`, { method: "POST", body }).then(async (res) => {
+/* The Code tab online: a coding assistant with no tools (backend /api/vibe/chat) */
+export function streamCode(
+    request: AnswerRequest,
+    onDelta: (text: string) => void,
+    onStatus?: (text: string) => void,
+    onReplace?: (text: string) => void,
+): Promise<InferenceMetrics | undefined> {
+    return streamAnswer(`/api/vibe/chat`, request, onDelta, undefined, onStatus, onReplace);
+}
+
+export async function getCodeFiles(model: string): Promise<string[]> {
+  const res = await apiFetch(`/api/vibe/files?model=${encodeURIComponent(model)}`);
+  if (!res.ok) return [];
+  return (await res.json()).files ?? [];
+}
+
+/* onReplace: the answer so far is to be shown as this instead. The model
+   sometimes writes its reasoning into the answer by mistake; the server
+   then sends the answer without it (backend/utilities/think_filter.py). */
+function streamAnswer(
+    path: string,
+    request: AnswerRequest,
+    onDelta: (text: string) => void,
+    onComplete?: (metrics: InferenceMetrics) => void,
+    onStatus?: (text: string) => void,
+    onReplace?: (text: string) => void,
+): Promise<InferenceMetrics | undefined> {
+    const body = answerBody(request);
+    return apiFetch(path, { method: "POST", body }).then(async (res) => {
     if (!res.ok) throw await errorFrom(res);
     let metrics: InferenceMetrics | undefined;
     await readEvents(res, (payload) => {
         if (payload.error) throw new ApiError(payload.error);
         if (payload.status) onStatus?.(payload.status);
+        if (typeof payload.replace === "string") onReplace?.(payload.replace);
         if (payload.delta) onDelta(payload.delta);
         if (payload.done && payload.inference_time_ms !== undefined) {
           metrics = {
@@ -155,40 +203,6 @@ export function streamChat(
         }
     });
     return metrics;
-  });
-}
-
-/* An earlier question or answer about the same picture */
-export type ImageTurn = { role: "user" | "assistant"; content: string };
-
-export function streamImageAnalysis(
-  { prompt, model, image, history = [], prevPromptTokens = 0 }: {
-    prompt: string; model: string; image: File; history?: ImageTurn[]; prevPromptTokens?: number;
-  },
-  onDelta: (text: string) => void,
-  onStatus?: (text: string) => void,
-  onDone?: (metrics: InferenceMetrics, promptTokens: number) => void,
-) {
-  const body = new FormData();
-  body.append("prompt", prompt);
-  body.append("model", model);
-  body.append("image", image);
-  body.append("history", JSON.stringify(history));
-  body.append("prev_prompt_tokens", String(prevPromptTokens));
-  return apiFetch(`/api/image/analyze`, { method: "POST", body }).then(async (res) => {
-    if (!res.ok) throw await errorFrom(res);
-    await readEvents(res, (payload) => {
-      if (payload.error) throw new ApiError(payload.error);
-      if (payload.status) onStatus?.(payload.status);
-      if (payload.delta) onDelta(payload.delta);
-      if (payload.done) {
-        onDone?.({
-          inference_time_ms: payload.inference_time_ms,
-          energy_wh: payload.energy_wh ?? 0,
-          cloud_wh: payload.cloud_wh,
-        }, payload.prompt_tokens ?? 0);
-      }
-    });
   });
 }
 
@@ -370,7 +384,10 @@ export type ModeInfo = {
   thinking_installed?: boolean;
 };
 
-export type ModeDefaults = Record<ModeKey, ModeInfo>;
+export type ModeDefaults = Record<ModeKey, ModeInfo> & {
+  /* The model menu's names (a mock-up: the first one is what runs) */
+  menu?: string[];
+};
 
 // Fetch default model per high-level mode (Chat / Vibe coding / Image / Web)
 export async function getModeDefaults(): Promise<ModeDefaults> {
@@ -506,11 +523,7 @@ export function streamWebChat(
   onDone?: () => void,
   onError?: (err: string) => void,
 ): () => void {
-  const body = new FormData();
-  body.append("prompt", opts.prompt);
-  body.append("model", opts.model);
-  (opts.files ?? []).forEach((f) => body.append("files", f));
-
+  const body = answerBody(opts);
   const controller = new AbortController();
 
   apiFetch(`/api/web/chat`, {
@@ -832,12 +845,16 @@ export type Capabilities = {
   manage_users: boolean;
 };
 
-export type AccountUser = { id: number; username: string; role: "admin" | "user"; is_owner: boolean };
+export type Role = "user" | "study" | "admin";
+
+export type AccountUser = { id: number; username: string; role: Role; is_owner: boolean };
 
 export type Me = {
   user: AccountUser | null;
   local: boolean;          // at the host Mac: no login, every feature
   has_password?: boolean;
+  /* A study participant: what they do is recorded (study.ts) */
+  recorded?: boolean;
   capabilities?: Capabilities;
 };
 
@@ -927,3 +944,14 @@ export const getAdminActivity = () => getJson<AdminActivity>(`/api/admin/activit
 
 // A plain link: the browser downloads it with the session cookie
 export const ENERGY_CSV_URL = `${API_BASE}/api/admin/energy.csv`;
+
+// ── Study recording (backend/utilities/study_log.py) ──
+
+export type StudyParticipant = { username: string; events: number; bytes: number; last: string };
+
+export const getStudyParticipants = () =>
+  getJson<{ participants: StudyParticipant[] }>(`/api/admin/study`);
+export const studyLogUrl = (username: string) =>
+  `${API_BASE}/api/admin/study/${encodeURIComponent(username)}.jsonl`;
+export const studyCsvUrl = (username?: string) =>
+  `${API_BASE}/api/admin/study.csv${username ? `?user=${encodeURIComponent(username)}` : ""}`;

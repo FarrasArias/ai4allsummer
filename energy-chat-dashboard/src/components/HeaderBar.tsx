@@ -14,9 +14,14 @@ type Props = {
     grade: Grade;
 
     onClearChat: () => void;
-    onCopyResponse: () => void;
     onSaveResponse: () => void;
-    copyStatus?: string | null;
+
+    /* The model menu: a mock-up, every answer comes from the one model */
+    modelMenu?: string[];
+    onModelChoice?: (name: string) => void;
+
+    /* A study participant: say plainly that they're recorded */
+    recorded?: boolean;
 
     /* Conduct log */
     onAppendLog?: (args: LogAppendArgs) => Promise<boolean>;
@@ -64,9 +69,6 @@ function IconDownload({ size = 16 }: { size?: number }) {
 function IconFile({ size = 16 }: { size?: number }) {
     return <svg width={size} height={size} viewBox="0 0 16 16" {...svgProps}><path d="M4 1.5h5.5L13 5v9.5a1 1 0 01-1 1H4a1 1 0 01-1-1v-13a1 1 0 011-1z" /><path d="M9.5 1.5V5H13" /></svg>;
 }
-function IconCopy({ size = 16 }: { size?: number }) {
-    return <svg width={size} height={size} viewBox="0 0 16 16" {...svgProps}><rect x="5" y="5" width="9" height="9" rx="1" /><path d="M2 11V3a1 1 0 011-1h8" /></svg>;
-}
 function IconTrash({ size = 16 }: { size?: number }) {
     return <svg width={size} height={size} viewBox="0 0 16 16" {...svgProps}><path d="M3 4h10M5.5 4V2.5h5V4M4.5 4v9.5h7V4" /></svg>;
 }
@@ -97,7 +99,6 @@ function TabIcon({ tab }: { tab: ModeTab }) {
         case "chat": return <IconChat />;
         case "vibe": return <IconCode />;
         case "web": return <IconWeb />;
-        case "image":
         case "image_gen": return <IconImage />;
         case "conduct": return <IconConduct />;
         case "about": return <IconInfo />;
@@ -112,7 +113,6 @@ const TAB_LABELS: Record<string, string> = {
     chat: "Chat",
     vibe: "Code",
     web: "Web",
-    image: "Image Analysis",
     image_gen: "Image Generation",
     conduct: "Conduct",
     about: "About Uness",
@@ -131,9 +131,10 @@ export default function HeaderBar({
     sessionTotalWh,
     grade,
     onClearChat,
-    onCopyResponse,
     onSaveResponse,
-    copyStatus,
+    modelMenu = [],
+    onModelChoice,
+    recorded = false,
     onAppendLog,
     logCapture,
     logTitleDefault,
@@ -155,6 +156,15 @@ export default function HeaderBar({
                     <span className="header-title">{displayTitle}</span>
                 </div>
                 <div className="header-spacer" />
+                {recorded && (
+                    <span
+                        className="header-recording"
+                        title="You're taking part in a research study: your prompts, the answers, and how you use Uness are recorded."
+                    >
+                        <span className="header-recording-dot" aria-hidden="true" />
+                        Recorded for the study
+                    </span>
+                )}
                 <div className="header-energy-badge" title={`Session: ${totalWh.toFixed(3)} Wh`}>
                     <span className="energy-icon"><IconBolt size={12} /></span>
                     <span>{grade} · {totalWh > 0 ? `${totalWh.toFixed(2)} Wh` : "0 Wh"}</span>
@@ -183,14 +193,25 @@ export default function HeaderBar({
                 </div>
                 <div className="header-spacer" />
 
-                {/* Model display */}
+                {/* Model menu */}
                 {activeModel && (
-                    <span
-                        className="header-model-select"
-                        title={`Active model: ${activeModel}`}
-                    >
-                        {activeModel}
-                    </span>
+                    modelMenu.length > 1 && onModelChoice ? (
+                        <select
+                            className="header-model-select"
+                            value={activeModel}
+                            onChange={(e) => onModelChoice(e.target.value)}
+                            title="Model"
+                            aria-label="Model"
+                        >
+                            {(modelMenu.includes(activeModel) ? modelMenu : [activeModel, ...modelMenu]).map((m) => (
+                                <option key={m} value={m}>{m}</option>
+                            ))}
+                        </select>
+                    ) : (
+                        <span className="header-model-select" title={`Model: ${activeModel}`}>
+                            {activeModel}
+                        </span>
+                    )
                 )}
 
                 {/* Actions */}
@@ -201,13 +222,6 @@ export default function HeaderBar({
                         title="Save last response"
                     >
                         <IconDownload size={14} /> Save
-                    </button>
-                    <button
-                        className="header-action-btn"
-                        onClick={onCopyResponse}
-                        title="Copy last response"
-                    >
-                        <IconCopy size={14} /> {copyStatus || "Copy"}
                     </button>
                     {onAppendLog && (
                         <div className="log-anchor">

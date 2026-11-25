@@ -3,12 +3,17 @@ import {
     createInvite,
     createResetLink,
     deleteUser,
+    getStudyParticipants,
     listInvites,
     listUsers,
     revokeInvite,
+    studyCsvUrl,
+    studyLogUrl,
     updateUser,
     type AdminUser,
     type Invite,
+    type Role,
+    type StudyParticipant,
 } from "../api";
 import { errorText, useSession } from "../session";
 
@@ -17,6 +22,12 @@ import { errorText, useSession } from "../session";
    SERVER_STAGE1.md §2. */
 
 type Link = { url: string; label: string };
+
+const ROLE_NAMES: Record<Role, string> = {
+    user: "User",
+    study: "Study participant",
+    admin: "Admin",
+};
 
 function when(ts: number | null): string {
     if (!ts) return "—";
@@ -27,17 +38,19 @@ export default function UsersPanel({ onOpenEnergy }: { onOpenEnergy?: () => void
     const { me } = useSession();
     const [users, setUsers] = useState<AdminUser[]>([]);
     const [invites, setInvites] = useState<Invite[]>([]);
+    const [recorded, setRecorded] = useState<StudyParticipant[]>([]);
     const [note, setNote] = useState("");
-    const [role, setRole] = useState<"user" | "admin">("user");
+    const [role, setRole] = useState<Role>("user");
     const [link, setLink] = useState<Link | null>(null);
     const [error, setError] = useState<string | null>(null);
     const id = useId();
 
     async function reload() {
         try {
-            const [u, i] = await Promise.all([listUsers(), listInvites()]);
+            const [u, i, st] = await Promise.all([listUsers(), listInvites(), getStudyParticipants()]);
             setUsers(u.users);
             setInvites(i.invites);
+            setRecorded(st.participants);
         } catch (err) {
             setError(errorText(err));
         }
@@ -96,8 +109,9 @@ export default function UsersPanel({ onOpenEnergy }: { onOpenEnergy?: () => void
                     </div>
                     <div className="account-field">
                         <label htmlFor={`${id}-role`}>Role</label>
-                        <select id={`${id}-role`} value={role} onChange={(e) => setRole(e.target.value as "user" | "admin")}>
+                        <select id={`${id}-role`} value={role} onChange={(e) => setRole(e.target.value as Role)}>
                             <option value="user">User</option>
+                            <option value="study">Study participant — everything they do is recorded</option>
                             <option value="admin">Admin — can invite and manage users, and models</option>
                         </select>
                     </div>
@@ -113,9 +127,34 @@ export default function UsersPanel({ onOpenEnergy }: { onOpenEnergy?: () => void
                         <ul className="users-list">
                             {invites.map((i) => (
                                 <li key={i.id}>
-                                    <span>{i.note || "(no note)"}{i.role === "admin" ? " · admin" : ""}</span>
+                                    <span>{i.note || "(no note)"}{i.role !== "user" ? ` · ${ROLE_NAMES[i.role as Role]?.toLowerCase() ?? i.role}` : ""}</span>
                                     <span className="users-dim">expires {when(i.expires_at)}</span>
                                     <button type="button" onClick={() => act(() => revokeInvite(i.id))}>Revoke</button>
+                                </li>
+                            ))}
+                        </ul>
+                    </>
+                )}
+
+                <h4>Study recordings</h4>
+                {recorded.length === 0 ? (
+                    <p className="users-dim">
+                        Nothing recorded yet. Invite people as "Study participant", or change someone's role
+                        below: from then on their prompts, answers and use of the app are recorded.
+                    </p>
+                ) : (
+                    <>
+                        <div className="users-study">
+                            <a href={studyCsvUrl()} download>All prompts and answers (CSV) ↓</a>
+                            <span className="users-dim">Each person's full record, with how they used the app, is below.</span>
+                        </div>
+                        <ul className="users-list">
+                            {recorded.map((p) => (
+                                <li key={p.username}>
+                                    <span>{p.username}</span>
+                                    <span className="users-dim">{p.events} events · last {p.last}</span>
+                                    <a href={studyCsvUrl(p.username)} download>Answers (CSV)</a>
+                                    <a href={studyLogUrl(p.username)} download>Full record (JSONL)</a>
                                 </li>
                             ))}
                         </ul>
@@ -134,15 +173,24 @@ export default function UsersPanel({ onOpenEnergy }: { onOpenEnergy?: () => void
                                 return (
                                     <tr key={u.id} className={u.status === "disabled" ? "users-disabled" : ""}>
                                         <td>{u.username}{u.id === me.user!.id ? " (you)" : ""}</td>
-                                        <td>{u.is_owner ? "owner" : u.role}</td>
+                                        <td>
+                                            {locked ? (u.is_owner ? "Owner" : ROLE_NAMES[u.role]) : (
+                                                <select
+                                                    value={u.role}
+                                                    aria-label={`Role for ${u.username}`}
+                                                    onChange={(e) => act(() => updateUser(u.id, { role: e.target.value }))}
+                                                >
+                                                    {(Object.keys(ROLE_NAMES) as Role[]).map((r) => (
+                                                        <option key={r} value={r}>{ROLE_NAMES[r]}</option>
+                                                    ))}
+                                                </select>
+                                            )}
+                                        </td>
                                         <td>{u.status}</td>
                                         <td>{when(u.last_seen_at)}</td>
                                         <td className="users-actions">
                                             {!locked && (
                                                 <>
-                                                    <button type="button" onClick={() => act(() => updateUser(u.id, { role: u.role === "admin" ? "user" : "admin" }))}>
-                                                        {u.role === "admin" ? "Remove admin" : "Make admin"}
-                                                    </button>
                                                     <button type="button" onClick={() => act(() => updateUser(u.id, { status: u.status === "active" ? "disabled" : "active" }))}>
                                                         {u.status === "active" ? "Disable" : "Enable"}
                                                     </button>

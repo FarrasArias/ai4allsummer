@@ -24,11 +24,17 @@ const USER_KEYS = [
     "ai4all.chat.messages",
     "ai4all.vibe.entries",
     "ai4all.web.messages",
+    "ai4all.code.messages",
     "ai4all.image.turns",
+    "ai4all.image.messages",
+    "ai4all.image.conversation",
     "ai4all.image.dataUrl",
     "ai4all.image.name",
     "ai4all.imagegen.history",
     "ai4all.pinnedChats",
+    // The model menu's pick: one participant's choice mustn't carry over
+    // to the next on a shared computer
+    "ai4all.modelChoice",
 ];
 
 export function clearUserStorage() {

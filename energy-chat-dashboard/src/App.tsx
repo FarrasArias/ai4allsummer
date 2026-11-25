@@ -5,7 +5,7 @@ import ChatPane from "./components/ChatPane";
 import ModelManagerPane from "./components/ModelManagerPane";
 import VibeCodingPane from "./components/VibeCodingPane";
 import WebChatPane from "./components/WebChatPane";
-import ImageAnalysisPane from "./components/ImageAnalysisPane";
+import CodeAssistantPane from "./components/CodeAssistantPane";
 import ImageGenPane from "./components/ImageGenPane";
 import ConductPane from "./components/ConductPane";
 import AboutPane from "./components/AboutPane";
@@ -21,7 +21,10 @@ import {
     resetChatSession,
     resetAgent,
     resetWeb,
+    resetVibe,
     getModeDefaults,
+    getModelChoice,
+    setModelChoice,
     listChats,
     loadChat,
     saveChat,
@@ -41,6 +44,7 @@ import {
 
 import StudyControls, { loadPersistedStudySettings } from "./components/StudyControls";
 import { useSession } from "./session";
+import { setStudyRecording, studyLog } from "./study";
 import { GRADE_WINDOW, computeGrade } from "./energyGrade";
 import type { StudySettings, PromptMetric } from "./components/StudyControls";
 
@@ -75,7 +79,6 @@ export default function App() {
     const [chatKey, setChatKey] = useState(0);
     const [vibeKey, setVibeKey] = useState(0);
     const [webKey, setWebKey] = useState(0);
-    const [imageKey, setImageKey] = useState(0);
     const [currentModel, setCurrentModel] = useState<string | null>(null);
 
     /* ── Conversation list ── */
@@ -85,11 +88,6 @@ export default function App() {
     const [fileCount, setFileCount] = useState(0);
     const [chatLoading, setChatLoading] = useState(false);
 
-    /* Conduct tools visibility — default on, per CONDUCT_STAGE1.md §6 */
-    const [showConductTools, setShowConductTools] = useState<boolean>(() => {
-        try { return localStorage.getItem("ai4all.showConductTools") !== "false"; }
-        catch { return true; }
-    });
     // Every mode uses the one model the server names (backend/utilities/main_model.py)
     const [modeDefaults, setModeDefaults] = useState<ModeDefaults | null>(null);
 
@@ -114,8 +112,9 @@ export default function App() {
     const [messages, setMessages] = useState<Msg[]>([]);
     const saveTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
     const activeChatNameRef = useRef("");
-    const [copyStatus, setCopyStatus] = useState<string | null>(null);
     const [studyCollapsed, setStudyCollapsed] = useState(true);
+    // The model menu's pick (a mock-up: answers all come from the one model)
+    const [modelChoice, setModelChoiceState] = useState<string | null>(getModelChoice);
 
     /* ── Conduct log ── */
     // Held for the life of the session so every append after the first
@@ -132,12 +131,20 @@ export default function App() {
     /* ── Derived model values ── */
     const vibeModel = modeDefaults?.vibe_coding?.default;
     const webModel = modeDefaults?.web?.default;
-    const imageModel = modeDefaults?.image?.default;
     const imageGenModel = modeDefaults?.image_gen?.default;
     const chatModeModel = modeDefaults?.chat?.default;
 
     // activeModel for display: use whatever ChatPane last reported, else the default
     const activeModel = currentModel || chatModeModel;
+    // What the model menu shows: the name picked, if it's still on the menu
+    const modelMenu = modeDefaults?.menu ?? [];
+    const shownModel = modelChoice && modelMenu.includes(modelChoice) ? modelChoice : activeModel;
+
+    function handleModelChoice(name: string) {
+        studyLog("model_menu", { from: shownModel, to: name });
+        setModelChoice(name);
+        setModelChoiceState(name);
+    }
 
     // What → Log captures: the last reply and the prompt that led to it.
     // The greeting has no prompt before it, so it's never captured.
@@ -186,14 +193,15 @@ export default function App() {
         catch { /* ignore */ }
     }, [theme]);
 
+    // Study participants: how they use the app is recorded (study.ts)
     useEffect(() => {
-        try { localStorage.setItem("ai4all.showConductTools", String(showConductTools)); }
-        catch { /* ignore */ }
-        // Don't strand the user on a tab that just disappeared from the nav.
-        if (!showConductTools && tab === "conduct") setTab("chat");
-    }, [showConductTools, tab]);
+        setStudyRecording(!!me.recorded);
+    }, [me.recorded]);
 
-    // Online, the Code tab (it runs the agent) and the test runner are locked
+    useEffect(() => { studyLog("tab", { to: tab }); }, [tab]);
+    useEffect(() => { studyLog("theme", { to: theme }); }, [theme]);
+
+    // The test runner and the Energy report are locked for some people
     useEffect(() => {
         if ((tab === "vibe" && !caps.code_tab) || (tab === "testing" && !caps.test_runner) ||
             (tab === "energy" && !caps.manage_users)) setTab("chat");
@@ -268,6 +276,7 @@ export default function App() {
     /* ── Handlers ── */
 
     function handleNewChat() {
+        studyLog("new_chat");
         if (currentModel) {
             resetChatSession(currentModel).catch(() => {});
         }
@@ -289,6 +298,7 @@ export default function App() {
     }
 
     async function handleChatSelect(name: string) {
+        studyLog("open_chat", { name });
         setActiveChatName(name);
         setTab("chat");
         setChatLoading(true);
@@ -305,21 +315,10 @@ export default function App() {
         }
     }
 
-    function handleCopyLastResponse() {
-        const lastBot = [...messages].reverse().find((m) => m.role === "bot");
-        if (!lastBot) return;
-        navigator.clipboard.writeText(lastBot.text).then(() => {
-            setCopyStatus("Copied!");
-            setTimeout(() => setCopyStatus(null), 2000);
-        }).catch(() => {
-            setCopyStatus("Failed");
-            setTimeout(() => setCopyStatus(null), 2000);
-        });
-    }
-
     function handleSaveLastResponse() {
         const lastBot = [...messages].reverse().find((m) => m.role === "bot");
         if (!lastBot) return;
+        studyLog("save_answer", { chars: lastBot.text.length });
         const blob = new Blob([lastBot.text], { type: "text/markdown" });
         const url = URL.createObjectURL(blob);
         const a = document.createElement("a");
@@ -333,6 +332,7 @@ export default function App() {
 
     async function handleAppendLog(args: LogAppendArgs): Promise<boolean> {
         const slug = logSlug || slugifyConductTitle(args.title || defaultLogTitle);
+        studyLog("conduct_log", { phase: args.phase, prompt_edited: args.promptEdited, response_edited: args.responseEdited });
 
         try {
             const res = await appendConductLog(slug, {
@@ -359,11 +359,12 @@ export default function App() {
         // not just whichever tab is active — each pane keeps its own
         // transcript, so a scoped clear used to look like it "didn't work"
         // on the others.
+        studyLog("clear");
         if (currentModel) {
             resetChatSession(currentModel).catch(() => {});
         }
         if (vibeModel) {
-            resetAgent(vibeModel).catch(() => {});
+            (caps.agent ? resetAgent : resetVibe)(vibeModel).catch(() => {});
         }
         if (webModel) {
             resetWeb(webModel).catch(() => {});
@@ -374,6 +375,7 @@ export default function App() {
         try {
             localStorage.removeItem("ai4all.chat.messages");
             localStorage.removeItem("ai4all.vibe.entries");
+            localStorage.removeItem("ai4all.code.messages");
             localStorage.removeItem("ai4all.web.messages");
             localStorage.removeItem("ai4all.image.turns");  // before the Image tab became a conversation
             localStorage.removeItem("ai4all.image.messages");
@@ -384,7 +386,6 @@ export default function App() {
         setChatKey((k) => k + 1);
         setVibeKey((k) => k + 1);
         setWebKey((k) => k + 1);
-        setImageKey((k) => k + 1);
         setLatestPromptWh(null);
         setSessionTotalWh(null);
         setPromptWhHistory([]);
@@ -399,6 +400,7 @@ export default function App() {
     }
 
     function handleDeleteChat(name: string) {
+        studyLog("delete_chat", { name });
         setChats((prev) => prev.filter((c) => c.name !== name));
         // Clean up pinned list
         const pinned = getPinnedChats();
@@ -414,6 +416,7 @@ export default function App() {
     }
 
     function handleRenameChat(oldName: string, newName: string) {
+        studyLog("rename_chat", { from: oldName, to: newName });
         setChats((prev) => prev.map((c) => c.name === oldName ? { ...c, name: newName } : c));
         if (activeChatName === oldName) setActiveChatName(newName);
         // Update pinned list if the renamed chat was pinned
@@ -429,6 +432,7 @@ export default function App() {
 
     /* ── Search ── */
     async function handleSearch(query: string): Promise<string[]> {
+        studyLog("search_chats", { query });
         try {
             const { results } = await searchChats(query);
             return results.map(r => r.chatName);
@@ -509,7 +513,6 @@ export default function App() {
                     theme={theme}
                     onThemeChange={setTheme}
                     onSearch={handleSearch}
-                    showConductTools={showConductTools}
                     showCodeTab={caps.code_tab}
                     showEnergyReport={caps.manage_users}
                 />
@@ -520,17 +523,18 @@ export default function App() {
                     <HeaderBar
                         tab={tab}
                         chatName={activeChatName}
-                        activeModel={activeModel || null}
+                        activeModel={shownModel || null}
+                        modelMenu={modelMenu}
+                        onModelChoice={handleModelChoice}
+                        recorded={!!me.recorded}
                         promptCount={userMessages.length}
                         responseCount={botMessages.length}
                         fileCount={fileCount}
                         sessionTotalWh={sessionTotalWh}
                         grade={grade}
                         onClearChat={handleClearChat}
-                        onCopyResponse={handleCopyLastResponse}
                         onSaveResponse={handleSaveLastResponse}
-                        copyStatus={copyStatus}
-                        onAppendLog={showConductTools ? handleAppendLog : undefined}
+                        onAppendLog={handleAppendLog}
                         logCapture={logCapture}
                         logTitleDefault={defaultLogTitle}
                         showLogTitleField={!logSlug}
@@ -560,9 +564,13 @@ export default function App() {
                         </div>
                     )}
 
+                    {/* At the Mac, the agent (it runs commands here); online, a
+                        coding assistant without tools */}
                     {tab === "vibe" && (
-                        <div className="pane-scroll">
-                            <VibeCodingPane key={vibeKey} model={vibeModel} />
+                        <div className={caps.agent ? "pane-scroll" : "chat-area"}>
+                            {caps.agent
+                                ? <VibeCodingPane key={vibeKey} model={vibeModel} />
+                                : <CodeAssistantPane key={vibeKey} model={vibeModel} />}
                         </div>
                     )}
 
@@ -572,11 +580,6 @@ export default function App() {
                         </div>
                     )}
 
-                    {tab === "image" && (
-                        <div className="pane-scroll">
-                            <ImageAnalysisPane key={imageKey} model={imageModel} />
-                        </div>
-                    )}
 
                     {tab === "image_gen" && (
                         <div className="pane-scroll">
@@ -607,31 +610,10 @@ export default function App() {
                                 model={chatModeModel}
                             />
 
-                            {/* Conduct tools — CONDUCT_STAGE1.md §6 */}
-                            <div style={{ marginTop: 24 }}>
-                                <label style={{ display: "flex", alignItems: "flex-start", gap: 10, cursor: "pointer", fontSize: 13 }}>
-                                    <input
-                                        type="checkbox"
-                                        checked={showConductTools}
-                                        onChange={(e) => setShowConductTools(e.target.checked)}
-                                        style={{ marginTop: 2, flexShrink: 0 }}
-                                    />
-                                    <div>
-                                        <strong>Show Conduct tools</strong>
-                                        <div style={{ fontSize: 12, opacity: 0.75, marginTop: 2 }}>
-                                            When enabled (default): the Conduct page appears in the sidebar
-                                            and chat gains a "→ Log" button for recording a turn against a
-                                            phase.
-                                            <br />
-                                            When disabled: both are hidden. Your existing log files are left
-                                            untouched on disk.
-                                        </div>
-                                    </div>
-                                </label>
-                            </div>
-
-                            {/* Study controls — accessible from Settings */}
-                            <div style={{ marginTop: 24 }}>
+                            {/* Study controls: the owner's, for sessions run at this
+                                Mac. Online, study participants are recorded by the
+                                server instead (the study role). */}
+                            {me.user?.is_owner && <div style={{ marginTop: 24 }}>
                                 <StudyControls
                                     settings={study}
                                     onSettingsChange={handleStudyChange}
@@ -644,7 +626,7 @@ export default function App() {
                                     collapsed={studyCollapsed}
                                     onToggleCollapsed={() => setStudyCollapsed(v => !v)}
                                 />
-                            </div>
+                            </div>}
                         </div>
                     )}
 

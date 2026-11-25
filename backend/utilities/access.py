@@ -62,12 +62,18 @@ _SECURITY_HEADERS = (
 class User:
     id: int
     username: str
-    role: str  # "admin" | "user"
+    role: str  # "admin" | "user" | "study"
     is_owner: bool = False
 
     @property
     def is_admin(self) -> bool:
         return self.role == "admin"
+
+    @property
+    def is_study(self) -> bool:
+        """A study participant: a user whose use of the app is recorded
+        (utilities/study_log.py)."""
+        return self.role == "study"
 
 
 def _hostname(host_header: str) -> str:

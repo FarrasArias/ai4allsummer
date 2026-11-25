@@ -1,10 +1,10 @@
 import { useEffect, useState, useRef } from "react";
-import ChatHistory from "./ChatHistory";
+import ChatHistory, { type Msg } from "./ChatHistory";
 import Composer from "./Composer";
 import EmptyState from "./EmptyState";
-import { ApiError, streamChat, streamAgentChat, withAgentFiles, getRagDocuments, type InferenceMetrics, type AgentEvent } from "../api";
-
-type Msg = { role: "user" | "bot"; text: string; metrics?: InferenceMetrics; files?: string[] };
+import { ApiError, streamChat, streamAgentChat, withAgentFiles, getRagDocuments, type AgentEvent } from "../api";
+import { thumbnailsFor } from "../thumbs";
+import { studyLog } from "../study";
 
 type Props = {
     model?: string;
@@ -91,11 +91,17 @@ export default function ChatPane({
         // server (stored docs), pictures are seen with this question
         const sending = files;
         setFiles([]);
-
-        onModelChange?.(activeModel);
-        setMessages((m) => [...m, { role: "user", text, files: sending.length ? sending.map((f) => f.name) : undefined }]);
         setIsStreaming(true);
         setWaitingForFirstDelta(true);
+
+        onModelChange?.(activeModel);
+        const images = sending.length ? await thumbnailsFor(sending) : [];
+        setMessages((m) => [...m, {
+            role: "user",
+            text,
+            files: sending.length ? sending.map((f) => f.name) : undefined,
+            images: images.length ? images : undefined,
+        }]);
 
         if (agentMode) {
             let acc = "";
@@ -170,6 +176,13 @@ export default function ChatPane({
                     },
                     undefined,
                     (status: string) => setStatusText(status),
+                    (text: string) => {
+                        acc = text;
+                        setMessages((m) => {
+                            const withoutBotTail = m[m.length - 1]?.role === "bot" ? m.slice(0, -1) : m;
+                            return [...withoutBotTail, { role: "bot", text: acc }];
+                        });
+                    },
                 );
                 if (metrics) {
                     setMessages((m) => {
@@ -208,6 +221,7 @@ export default function ChatPane({
             {hasConversation ? (
                 <ChatHistory
                     messages={messages}
+                    mode={agentMode ? "agent" : "chat"}
                     isStreaming={isStreaming}
                     thinkingMode={thinkingMode}
                     isWaitingForModel={waitingForFirstDelta}
@@ -228,7 +242,11 @@ export default function ChatPane({
             >
                 <button
                     className={`input-pill ${thinkingMode === "deep" ? "active" : ""}`}
-                    onClick={() => setThinkingMode(thinkingMode === "deep" ? "fast" : "deep")}
+                    onClick={() => {
+                        const next = thinkingMode === "deep" ? "fast" : "deep";
+                        setThinkingMode(next);
+                        studyLog("deep_think", { on: next === "deep", mode: "chat" });
+                    }}
                     title={thinkingMode === "deep" ? "Switch to fast thinking" : "Switch to deep thinking"}
                 >
                     <span className="input-pill-icon">🧠</span>
@@ -238,7 +256,10 @@ export default function ChatPane({
                 {allowAgent && (
                     <button
                         className={`input-pill ${agentMode ? "active" : ""}`}
-                        onClick={() => setAgentMode(!agentMode)}
+                        onClick={() => {
+                            setAgentMode(!agentMode);
+                            studyLog("agent_mode", { on: !agentMode });
+                        }}
                         title={agentMode ? "Disable agent mode" : "Enable agent mode (tools)"}
                     >
                         <span className="input-pill-icon">🤖</span>

@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState } from "react";
-import ChatHistory from "./ChatHistory";
+import ChatHistory, { type Msg } from "./ChatHistory";
 import Composer from "./Composer";
-import { streamWebChat, resetWeb, getRagDocuments, type InferenceMetrics, type WebChatEvent } from "../api";
-
-type Msg = { role: "user" | "bot"; text: string; metrics?: InferenceMetrics; files?: string[] };
+import { streamWebChat, resetWeb, getRagDocuments, type WebChatEvent } from "../api";
+import { thumbnailsFor } from "../thumbs";
+import { studyLog } from "../study";
 
 // Documents are indexed (their pictures read); images go with the question
 const ACCEPT = ".pdf,.txt,.md,.docx,.csv,.png,.jpg,.jpeg,.webp,.gif,.bmp";
@@ -67,15 +67,21 @@ export default function WebChatPane({ model }: Props) {
     refreshServerDocs(activeModel);
   }, [activeModel]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  function handleSend(text: string) {
+  async function handleSend(text: string) {
     const trimmed = text.trim();
     if (!trimmed || !activeModel || isLoading) return;
 
     const sending = files;
     setFiles([]);
-    setMessages((prev) => [...prev, { role: "user", text: trimmed, files: sending.length ? sending.map((f) => f.name) : undefined }]);
     setIsLoading(true);
     setStatusText("Thinking…");
+    const images = sending.length ? await thumbnailsFor(sending) : [];
+    setMessages((prev) => [...prev, {
+      role: "user",
+      text: trimmed,
+      files: sending.length ? sending.map((f) => f.name) : undefined,
+      images: images.length ? images : undefined,
+    }]);
 
     let acc = "";
     const abort = streamWebChat(
@@ -131,6 +137,7 @@ export default function WebChatPane({ model }: Props) {
 
   async function handleReset() {
     if (!activeModel) return;
+    studyLog("reset", { mode: "web" });
     abortRef.current?.();
     try {
       await resetWeb(activeModel);
@@ -174,7 +181,7 @@ export default function WebChatPane({ model }: Props) {
           <div>
             <div style={{ fontWeight: 500 }}>Web</div>
             <div style={{ fontSize: 12, opacity: 0.8 }}>
-              Model: {activeModel || "loading default model…"}
+              Searches the web when a question needs it
             </div>
           </div>
           <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
@@ -190,7 +197,7 @@ export default function WebChatPane({ model }: Props) {
         </div>
       </div>
 
-      <ChatHistory messages={messages} isStreaming={isLoading} />
+      <ChatHistory messages={messages} mode="web" isStreaming={isLoading} />
 
       <Composer
         onSend={handleSend}

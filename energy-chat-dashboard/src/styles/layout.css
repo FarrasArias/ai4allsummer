@@ -2406,3 +2406,133 @@ button, .btn {
 .energy-link {
     justify-self: start;
 }
+
+
+/* ═══════════════════════════════════════════════
+   MESSAGES — pictures, copy, the study label (November 2026)
+   ═══════════════════════════════════════════════ */
+
+/* Pictures attached to a sent message (thumbs.ts) */
+.bubble-images {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-bottom: 8px;
+}
+
+.bubble-image {
+    padding: 0;
+    border: 0;
+    background: none;
+    cursor: zoom-in;
+    border-radius: var(--radius-sm);
+    line-height: 0;
+}
+
+.bubble-image img {
+    display: block;
+    max-width: min(240px, 100%);
+    max-height: 200px;
+    object-fit: cover;
+    border-radius: var(--radius-sm);
+}
+
+.image-zoom {
+    position: fixed;
+    inset: 0;
+    z-index: 1000;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 24px;
+    background: rgba(0, 0, 0, 0.75);
+    cursor: zoom-out;
+}
+
+.image-zoom img {
+    max-width: 100%;
+    max-height: 100%;
+    border-radius: var(--radius-sm);
+}
+
+/* Copy, under every prompt and answer */
+.bubble-actions {
+    display: flex;
+    justify-content: flex-end;
+    margin-top: 6px;
+}
+
+.chat-bubble.bot .bubble-actions {
+    justify-content: flex-start;
+}
+
+.copy-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 2px 6px;
+    border: 0;
+    border-radius: 6px;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    font-size: var(--font-size-xs);
+    opacity: 0.55;
+    cursor: pointer;
+}
+
+.copy-btn:hover,
+.copy-btn:focus-visible,
+.copy-btn.is-copied {
+    opacity: 1;
+}
+
+.copy-btn:hover {
+    background: color-mix(in srgb, currentColor 12%, transparent);
+}
+
+.copy-btn svg {
+    display: block;
+    flex-shrink: 0;
+}
+
+/* Study participants see that they're recorded */
+.header-recording {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 3px 10px;
+    border: 1px solid color-mix(in srgb, var(--color-danger) 45%, transparent);
+    border-radius: var(--radius-pill);
+    color: var(--color-danger);
+    font-size: var(--font-size-sm);
+    font-weight: 600;
+    white-space: nowrap;
+}
+
+.header-recording-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--color-danger);
+}
+
+@media (max-width: 768px) {
+    .header-recording { font-size: 0; gap: 0; padding: 5px; }
+    .header-recording-dot { width: 8px; height: 8px; }
+}
+
+/* Settings → Users: study recordings */
+.users-study {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px 12px;
+    margin: 4px 0 12px;
+    font-size: var(--font-size-md);
+}
+
+.users-study a,
+.users-list a {
+    color: var(--color-accent);
+}

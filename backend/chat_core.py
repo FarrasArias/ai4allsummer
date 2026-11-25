@@ -13,6 +13,7 @@ from utilities.rag_store import RagStore
 from utilities.doc_loaders import extract_document, segments_to_text
 from utilities import doc_figures
 from utilities.cloud_estimate import new_tokens
+from utilities.think_filter import ThinkLeakFilter
 
 # Times one answer may look at document pages (doc_figures.look_at_pages)
 MAX_LOOKS = 2
@@ -260,12 +261,17 @@ class OllamaChat:
         messages: List[Dict[str, object]] = []
 
         # Base study + no-charts instruction (always on)
+        # Making charts is off for the study; describing the user's own
+        # pictures and the figures in their documents is not. (The old
+        # wording, "do NOT ... describe ... figures", had the model refuse
+        # to talk about the figures it had just been shown.)
         base_system = (
             "You are a helpful assistant for a research study on how people use large "
             "language models.\n"
-            "For now, do NOT create, describe, or suggest any charts, graphs, plots, "
-            "figures, or other visualizations. If the user asks for a chart, respond "
-            "with a written/text explanation instead."
+            "For now, do NOT create or suggest any charts, graphs, plots or other "
+            "visualizations (as code, images or text art). If the user asks for one, "
+            "respond with a written explanation instead. Describing and explaining "
+            "pictures the user attaches, and figures in their documents, is fine."
         )
 
         if retrieved_context:
@@ -433,18 +439,29 @@ class OllamaChat:
                 reasoning_signaled = False
                 step_text = ""
                 tool_calls = []
+                leak = ThinkLeakFilter()
                 for chunk in stream:
                     msg = chunk.get("message", {}) or {}
-                    text = msg.get("content", "") or ""
+                    raw = msg.get("content", "") or ""
                     tool_calls.extend(msg.get("tool_calls") or [])
                     # Deep-think models emit reasoning tokens before any visible
                     # text — surface that as a real progress trace once
-                    if not step_text and not text and not reasoning_signaled:
+                    if not step_text and not raw and not reasoning_signaled:
                         thinking_text = msg.get("thinking", "") or ""
                         if thinking_text:
                             reasoning_signaled = True
                             yield {"status": "Reasoning…"}
-                    if text:
+                    # Reasoning written into the answer by mistake is
+                    # replaced by what follows it (utilities/think_filter.py)
+                    pieces = leak.feed(raw)
+                    if chunk.get("done"):
+                        pieces += leak.flush()
+                    for kind, text in pieces:
+                        if kind == "reset":
+                            full_response = full_response[: len(full_response) - len(step_text)]
+                            step_text = ""
+                            yield {"replace": full_response}
+                            continue
                         if not step_text and full_response:
                             yield "\n\n"  # a new step after looking at pages
                             full_response += "\n\n"

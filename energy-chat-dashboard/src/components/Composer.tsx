@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import ChatInput from "./ChatInput";
+import { studyLog } from "../study";
 
 /* The prompt box every tab shares (Chat, Web, Image, Code), built from the
    Chat one: attached files as chips, 📎 Attach, paste or drop files onto it,
@@ -46,8 +47,12 @@ export default function Composer({
     );
     useEffect(() => () => previews.forEach((u) => u && URL.revokeObjectURL(u)), [previews]);
 
-    function add(incoming: File[]) {
+    function add(incoming: File[], via: "button" | "paste" | "drop") {
         const ok = incoming.filter((f) => accepts(f, accept));
+        studyLog("attach", {
+            via,
+            files: incoming.map((f) => ({ name: f.name, size: f.size, type: f.type, accepted: ok.includes(f) })),
+        });
         if (!ok.length) return;
         if (!multiple) {
             onFilesChange([ok.at(-1)!]);
@@ -66,7 +71,7 @@ export default function Composer({
                     const pasted = Array.from(e.clipboardData.files);
                     if (pasted.length) {
                         e.preventDefault();
-                        add(pasted);
+                        add(pasted, "paste");
                     }
                 }}
                 onDragOver={(e) => { e.preventDefault(); setDragging(true); }}
@@ -74,7 +79,7 @@ export default function Composer({
                 onDrop={(e) => {
                     e.preventDefault();
                     setDragging(false);
-                    add(Array.from(e.dataTransfer.files));
+                    add(Array.from(e.dataTransfer.files), "drop");
                 }}
             >
                 {disabled && statusText && <div className="composer-status">{statusText}</div>}
@@ -90,7 +95,10 @@ export default function Composer({
                                 <button
                                     type="button"
                                     className="composer-file-remove"
-                                    onClick={() => onFilesChange(files.filter((x) => x !== f))}
+                                    onClick={() => {
+                                        studyLog("remove_attachment", { name: f.name });
+                                        onFilesChange(files.filter((x) => x !== f));
+                                    }}
                                     aria-label={`Remove ${f.name}`}
                                     disabled={disabled}
                                 >
@@ -107,7 +115,7 @@ export default function Composer({
                     multiple={multiple}
                     accept={accept}
                     onChange={(e) => {
-                        add(Array.from(e.target.files ?? []));
+                        add(Array.from(e.target.files ?? []), "button");
                         e.target.value = "";
                     }}
                     style={{ display: "none" }}

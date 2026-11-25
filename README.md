@@ -36,10 +36,18 @@ To stop everything, close the "AI4ALL" window.
 
 | Mode | Description |
 |------|-------------|
-| Chat | General conversation. **Deep think** turns on the model's thinking before it answers |
-| Vibe Coding | Code assistant for writing and debugging code |
+| Chat | General conversation, documents and pictures. **Deep think** turns on the model's thinking before it answers |
+| Code | At this Mac: an agent that reads and writes files and runs commands. Online: a coding assistant that writes and explains code and reads attached files, but can't run anything |
 | Web | Chat with web search |
-| Image Analysis | Upload and analyze images |
+| Conduct | The conducting log (→ Log on an answer) and its reference |
+
+Pictures are asked about in Chat or Web, attached to the question (the Image tab was removed:
+it called the same model, and timed out on large photos). Every prompt and answer has a
+**Copy** button under it.
+
+The model menu at the top is a mock-up for the study: people can pick any name on it
+(`"menu"` in `backend/configs/models.json`), and every answer still comes from qwen3.8:27b. The
+name they picked is kept in the study record.
 
 Every mode uses one model, **qwen3.8:27b**, so energy readings can be compared across modes
 and people. It's set in `backend/utilities/main_model.py` and `backend/configs/models.json`,
@@ -53,15 +61,19 @@ press Enter. Attached files show as chips above the box, and their names under t
 
 | Mode | Takes |
 |------|-------|
-| Chat, Web | Documents (PDF, Word, text, Markdown, CSV), kept for later questions ("stored docs"), and pictures, seen with that question |
-| Image | One picture, which stays attached so you can ask follow-up questions about it |
-| Code | Any file, saved in `agent_files/` in the agent's folder (this Mac only) |
+| Chat, Web | Documents (PDF, Word, text, Markdown, CSV), kept for later questions ("stored docs"), and pictures, seen with that question and shown in the message |
+| Code (this Mac) | Any file, saved in `agent_files/` in the agent's folder |
+| Code (online) | Code and text files, given to the assistant to read |
+
+Pictures are shrunk to 1536 px on their longest side before the model sees them: a full-size
+phone photo took over a minute to read.
 
 Pictures inside documents are read too:
 
 - When a PDF or Word file is attached, the model looks once at each page with a chart, diagram
   or photo (or each picture, in Word) and writes a description of it into the document, with
   its page. Scanned pages are transcribed. Document search then finds figures like any text.
+  Tables and equations aren't figures: their text is already read.
 - That takes about 10–15 seconds and 100–150 mWh per figure page, charged to the person who
   attached the file. At most 10 per document (`UNESS_MAX_FIGURE_PAGES` in `backend/.env`); the
   rest are noted.
@@ -172,8 +184,25 @@ To take it offline again: `sudo tailscale funnel --https=443 off`.
 ### 3. Invite people
 
 At http://localhost:8000: click **This Mac** (top right) → **Users** → **Create invite link**, and
-send the link yourself. It works once, for 7 days. The same page lets you make someone an admin,
+send the link yourself. It works once, for 7 days. The same page lets you change someone's role,
 disable them, send a password-reset link, or delete them.
+
+Roles: **User**; **Study participant**, a user whose use of Uness is recorded (below); and
+**Admin**, who can also invite and manage people and models.
+
+### Study participants
+
+For a study participant, Uness records every prompt and answer in every mode (with the files
+attached, Deep think, the model name picked in the menu, energy and time) and how they use the
+app: tabs, new and opened chats, copies, attachments, the model menu, the page being hidden or
+shown, signing in and out. One file per person: `backend/userdata/_study/<username>.jsonl`. It
+stays when they delete a chat or their account is deleted.
+
+Participants see **Recorded for the study** at the top of the app, and their invite page says
+so before they make the account. Make sure they've agreed before you send a study invite.
+
+Download in **Settings → Users → Study recordings**: everyone's prompts and answers as one CSV,
+or a person's answers (CSV) or full record (JSONL).
 
 To sign in as yourself from another device, first set a password under **This Mac → Account**.
 
@@ -227,13 +256,14 @@ energy in Wh, and duration in ms for prompts recorded from now on) for analysis 
 
 ### What people online can't use
 
-Agent mode and the Code tab (they run commands on this Mac), the test runner, downloading or
-deleting models, and opening files on this Mac. These still work for you at the Mac.
+Agent mode and the Code tab's agent (they run commands on this Mac; online, Code is an assistant
+without tools), the test runner, downloading or deleting models, and opening files on this Mac.
+These still work for you at the Mac.
 
 ### Backups and files
 
 - `backend/userdata/`: the accounts database and everyone else's data. Deleted users' files go
-  to `backend/userdata/_deleted/`.
+  to `backend/userdata/_deleted/`; study recordings are in `backend/userdata/_study/`.
 - Yours stay where they always were: `backend/chats/`, `backend/images/`, `backend/rag_cache/`,
   `backend/reports/` (energy history) and `conduct_logs/`.
 - Settings: `backend/.env`. Every option is listed in `backend/.env.example`.

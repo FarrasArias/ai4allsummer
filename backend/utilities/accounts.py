@@ -47,7 +47,7 @@ CREATE TABLE IF NOT EXISTS users (
     id            INTEGER PRIMARY KEY,
     username      TEXT NOT NULL UNIQUE,
     password_hash TEXT,
-    role          TEXT NOT NULL CHECK (role IN ('admin', 'user')),
+    role          TEXT NOT NULL CHECK (role IN ('admin', 'user', 'study')),
     status        TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'disabled')),
     is_owner      INTEGER NOT NULL DEFAULT 0,
     created_at    REAL NOT NULL,
@@ -84,6 +84,16 @@ class AccountError(ValueError):
     """A problem to show the user as-is (bad password, taken username...)."""
 
 
+# user: uses the app. study: a user whose use is recorded for the research
+# study (utilities/study_log.py). admin: also invites and manages people.
+ROLES = ("user", "study", "admin")
+
+
+def _check_role(role: str) -> None:
+    if role not in ROLES:
+        raise AccountError("Role must be 'user', 'study' or 'admin'.")
+
+
 # -- storage --------------------------------------------------------------------
 
 _init_lock = threading.Lock()
@@ -114,6 +124,8 @@ def init() -> None:
         with _db() as db:
             db.execute("PRAGMA journal_mode = WAL")
             db.executescript(_SCHEMA)
+        _add_study_role()
+        with _db() as db:
             if db.execute("SELECT 1 FROM users WHERE is_owner = 1").fetchone() is None:
                 db.execute(
                     "INSERT INTO users (username, role, is_owner, created_at) VALUES (?, 'admin', 1, ?)",
@@ -121,6 +133,36 @@ def init() -> None:
                 )
         os.chmod(DB_PATH, 0o600)
         _initialized = True
+
+
+def _add_study_role() -> None:
+    """Databases made before the 'study' role allow only admin and user, and
+    SQLite can't change a CHECK in place: the users table is rebuilt with the
+    new rule (SQLite's documented way), after a backup copy is taken."""
+    conn = sqlite3.connect(DB_PATH, timeout=10)
+    try:
+        sql = conn.execute("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'users'").fetchone()[0]
+        if "'study'" in sql:
+            return
+        backup = DB_PATH.with_name(f"users-before-study-role-{time.strftime('%Y%m%d-%H%M%S')}.db")
+        with sqlite3.connect(backup) as copy:
+            conn.backup(copy)
+        os.chmod(backup, 0o600)
+        # Foreign keys off while the table is swapped, so sessions and
+        # tokens that point at users aren't touched
+        conn.execute("PRAGMA foreign_keys = OFF")
+        new_sql = sql.replace("CREATE TABLE users", "CREATE TABLE users_new", 1).replace(
+            "role IN ('admin', 'user')", "role IN ('admin', 'user', 'study')")
+        with conn:
+            conn.execute(new_sql)
+            conn.execute("INSERT INTO users_new SELECT * FROM users")
+            conn.execute("DROP TABLE users")
+            conn.execute("ALTER TABLE users_new RENAME TO users")
+        problems = conn.execute("PRAGMA foreign_key_check").fetchall()
+        if problems:
+            raise RuntimeError(f"users table rebuild left broken references: {problems[:3]}")
+    finally:
+        conn.close()
 
 
 def _hash_token(token: str) -> str:
@@ -218,8 +260,7 @@ def _target(db: sqlite3.Connection, user_id: int) -> sqlite3.Row:
 
 
 def set_role(user_id: int, role: str) -> None:
-    if role not in ("admin", "user"):
-        raise AccountError("Role must be 'admin' or 'user'.")
+    _check_role(role)
     init()
     with _db() as db:
         _target(db, user_id)
@@ -346,8 +387,7 @@ def change_password(user: User, new_password: str, current_password: Optional[st
 # -- invite and reset links --------------------------------------------------------------
 
 def create_invite(created_by: User, role: str = "user", note: str = "") -> str:
-    if role not in ("admin", "user"):
-        raise AccountError("Role must be 'admin' or 'user'.")
+    _check_role(role)
     return _new_token("invite", None, role, note.strip()[:100], created_by.id, INVITE_DAYS * 86400)
 
 

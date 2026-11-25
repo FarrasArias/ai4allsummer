@@ -186,7 +186,9 @@ function InvitePage({ token, onDone }: { token: string; onDone: () => void }) {
     return (
         <AuthShell
             title="You're invited"
-            subtitle={<>Choose a username and password for Uness{info.role === "admin" ? " (as an admin)" : ""}. Your chats and documents stay private to you; the person running this Mac can still see the files on it.</>}
+            subtitle={info.role === "study"
+                ? <>Choose a username and password for Uness. This is a study account: your prompts, the answers, the files you attach, and how you use Uness are recorded for the research study, and the researchers can read them.</>
+                : <>Choose a username and password for Uness{info.role === "admin" ? " (as an admin)" : ""}. Your chats and documents stay private to you; the person running this Mac can still see the files on it.</>}
         >
             <form className="auth-form" onSubmit={submit}>
                 <Field label="Username" value={username} onChange={setUsername} autoComplete="username" autoFocus

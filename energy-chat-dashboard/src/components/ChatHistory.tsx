@@ -4,11 +4,15 @@ import remarkGfm from "remark-gfm";
 import type { InferenceMetrics } from "../api";
 import { formatEnergy } from "../format";
 import CloudEstimate from "./CloudEstimate";
+import CopyButton from "./CopyButton";
 
-/* files: names of what was attached to a sent message */
-type Msg = { role: "user" | "bot"; text: string; metrics?: InferenceMetrics; files?: string[] };
+/* files: names of what was attached to a sent message; images: small
+   copies of the pictures among them (thumbs.ts) */
+export type Msg = { role: "user" | "bot"; text: string; metrics?: InferenceMetrics; files?: string[]; images?: string[] };
 type Props = {
   messages: Msg[];
+  /* Which tab this is, for the study record of copies */
+  mode: string;
   isStreaming?: boolean;
   thinkingMode?: "fast" | "deep";
   isWaitingForModel?: boolean;
@@ -32,9 +36,18 @@ const THINKING_MESSAGES = [
   "Composing final answer...",
 ];
 
-export default function ChatHistory({ messages, isStreaming = false, thinkingMode = "fast", isWaitingForModel = false, waitingLabel = null }: Props) {
+export default function ChatHistory({ messages, mode, isStreaming = false, thinkingMode = "fast", isWaitingForModel = false, waitingLabel = null }: Props) {
   const ref = useRef<HTMLDivElement | null>(null);
   const [thinkingMessageIndex, setThinkingMessageIndex] = useState(0);
+  // A picture opened large
+  const [zoomed, setZoomed] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!zoomed) return;
+    const close = (e: KeyboardEvent) => { if (e.key === "Escape") setZoomed(null); };
+    window.addEventListener("keydown", close);
+    return () => window.removeEventListener("keydown", close);
+  }, [zoomed]);
 
   useEffect(() => {
     ref.current?.scrollTo({
@@ -66,6 +79,15 @@ export default function ChatHistory({ messages, isStreaming = false, thinkingMod
             <div className="chat-avatar bot-avatar" aria-hidden="true">U</div>
           )}
           <div className="bubble">
+            {m.images && m.images.length > 0 && (
+              <div className="bubble-images">
+                {m.images.map((src, j) => (
+                  <button key={j} type="button" className="bubble-image" onClick={() => setZoomed(src)} title="Show larger">
+                    <img src={src} alt={`Attached picture ${j + 1}`} />
+                  </button>
+                ))}
+              </div>
+            )}
             <ReactMarkdown
               remarkPlugins={[remarkGfm]}
               components={{
@@ -126,6 +148,12 @@ export default function ChatHistory({ messages, isStreaming = false, thinkingMod
                 )}
               </div>
             )}
+            {/* Copy: every prompt, and every answer once it's written (not the greeting) */}
+            {m.text && (m.role === "user" || (i > 0 && !(isStreaming && i === messages.length - 1))) && (
+              <div className="bubble-actions">
+                <CopyButton text={m.text} what={m.role === "user" ? "prompt" : "answer"} mode={mode} />
+              </div>
+            )}
           </div>
           {/* User avatar */}
           {m.role === "user" && (
@@ -169,6 +197,12 @@ export default function ChatHistory({ messages, isStreaming = false, thinkingMod
             </div>
         </div>
         )}
+
+      {zoomed && (
+        <div className="image-zoom" role="dialog" aria-label="Attached picture" onClick={() => setZoomed(null)}>
+          <img src={zoomed} alt="Attached picture, larger" />
+        </div>
+      )}
     </div>
   );
 }

@@ -3,7 +3,7 @@ import type { Grade } from "../energyGrade";
 import type { Activity } from "../api";
 
 /* ── Types ── */
-export type ModeTab = "chat" | "vibe" | "web" | "image" | "image_gen" | "conduct" | "about" | "settings" | "testing" | "energy";
+export type ModeTab = "chat" | "vibe" | "web" | "image_gen" | "conduct" | "about" | "settings" | "testing" | "energy";
 export type ThemeChoice = "light" | "dark" | "system";
 
 type ChatMeta = {
@@ -62,10 +62,7 @@ type Props = {
     /* Search */
     onSearch?: (query: string) => Promise<string[]>;
 
-    /* Conduct — hidden when the Settings toggle is off */
-    showConductTools?: boolean;
-
-    /* Code — hidden online, where it's locked (it runs the agent) */
+    /* Code: the agent at the Mac, a coding assistant online */
     showCodeTab?: boolean;
 
     /* Energy report — admins only */
@@ -235,7 +232,6 @@ function ModeIcon({ mode, size = S }: { mode: string; size?: number }) {
         case "chat": return <IconChat size={size} />;
         case "vibe": return <IconCode size={size} />;
         case "web": return <IconWeb size={size} />;
-        case "image":
         case "image_gen": return <IconImage size={size} />;
         case "conduct": return <IconConduct size={size} />;
         default: return <IconChat size={size} />;
@@ -254,7 +250,6 @@ const MODE_LABELS: Record<string, string> = {
     chat: "Chat",
     vibe: "Code",
     web: "Web",
-    image: "Image",
     conduct: "Conduct",
     about: "About Uness",
 };
@@ -266,7 +261,6 @@ const FILTER_KEYS = [
     { key: "chat", mode: "chat" },
     { key: "vibe", mode: "vibe" },
     { key: "web", mode: "web" },
-    { key: "image", mode: "image" },
 ];
 
 const DATE_GROUP_ORDER = ["Today", "Yesterday", "This week", "This month", "Older"] as const;
@@ -305,7 +299,6 @@ export default function Sidebar({
     theme = "system",
     onThemeChange,
     onSearch,
-    showConductTools = true,
     showCodeTab = true,
     showEnergyReport = false,
 }: Props) {
@@ -441,13 +434,12 @@ export default function Sidebar({
 
                 {/* ── Mode Nav ── */}
                 <nav className="sidebar-nav">
-                    {(["chat", "vibe", "web", "image", "conduct"] as const)
-                        .filter((mode) => mode !== "conduct" || showConductTools)
+                    {(["chat", "vibe", "web", "conduct"] as const)
                         .filter((mode) => mode !== "vibe" || showCodeTab)
                         .map((mode) => (
                         <button
                             key={mode}
-                            className={`sidebar-nav-item ${activeTab === mode || (mode === "image" && activeTab === "image_gen") ? "active" : ""}`}
+                            className={`sidebar-nav-item ${activeTab === mode ? "active" : ""}`}
                             onClick={() => onTabChange(mode)}
                         >
                             <span className="sidebar-nav-icon"><ModeIcon mode={mode} /></span>

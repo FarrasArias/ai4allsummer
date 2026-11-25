@@ -689,6 +689,45 @@ Rough size: steps 1–3 about 2 days, 4–5 about 3 days, 6 about 2 days, 7 abou
   - `Composer.tsx` is the one prompt box for Chat, Web, Image and Code: chips with thumbnails,
     remove one, paste or drop, Attach, the status line, the tab's own toggles. Attachments are
     cleared once sent (documents stay on the server as stored docs); Image keeps its picture.
+- **Study role, copy, one model menu** (November 2026):
+  - **Study participants** (`role = 'study'`, `User.is_study`): `utilities/study_log.py` appends to
+    `userdata/_study/<username>.jsonl`. Server side, each Chat, Web and Code answer is one `turn`
+    event (prompt, files, Deep think, `model_shown` from the menu and `model_used`, the answer as
+    shown, progress notes such as searches, error, seconds, energy, GPT-4o estimate, tokens),
+    plus `account_created`, `sign_in`, `sign_out`. Browser side, `src/study.ts` batches `ui`
+    events to `POST /api/study/events` (ignored for other roles). Admins:
+    `GET /api/admin/study`, `/api/admin/study/<user>.jsonl`, `/api/admin/study.csv[?user=]`.
+    SQLite can't change the `role` CHECK, so `accounts._add_study_role()` rebuilds the users table
+    once at start (backup `userdata/users-before-study-role-*.db`; foreign keys checked after).
+  - **Model menu** (mock-up): names from `configs/models.json` `"menu"`; the pick is sent as
+    `shown_model` with each prompt and recorded. Every answer comes from `MAIN_MODEL`. The pick is
+    cleared when another person signs in on the same browser.
+  - **Code online**: `POST /api/vibe/chat` streams `VibeCodingChat.stream_code` (no tools);
+    attached text files join its context (`add_file`: binary refused, 60,000 characters at most).
+    The agent stays at the Mac (`capabilities.agent`); `capabilities.code_tab` is now true for all.
+  - **Image tab removed** (and `/api/image/analyze`): it called the same model, and its 60 s read
+    timeout cut off answers about large photos (both of one user's tries ended at exactly 60 s).
+    Pictures uploaded to Chat and Web are turned upright and shrunk to 1536 px (`_vision_image`);
+    a 12-megapixel photo then took 22 s. Sent messages show a small copy of each picture
+    (`thumbs.ts`, 480 px JPEG, saved with the chat); click to enlarge.
+  - **Web history**: after each answer only the question and the answer as shown are kept; search
+    results and fetched pages are dropped, and a failed or stopped turn is removed whole. Kept,
+    they filled the 32K context, Ollama cut the oldest messages including the question, and the
+    model failed with "no user query found in messages" (seen live, 11 Nov).
+  - **Figure detection**: vector figures now count shapes, not paths: thin rules (table lines,
+    fraction bars), shaded rows and page frames are ignored; 3+ shapes covering 1.5% of the page
+    is a figure. On 12 test pages the old rule read a grid table and an equation page as figures
+    and missed a bar chart and a diagram (7/12 right); the new one gets 12/12. Live PDF uploads had
+    taken 3-6 minutes and 2-3.5 Wh. The log now counts figure pages and looks (never names).
+  - **Chat instruction**: "do NOT … describe … figures" became "don't make charts"; describing the
+    user's pictures and document figures is allowed (the old wording conflicted with them).
+  - **Reasoning leaks**: with thinking off, qwen3.8 occasionally writes its reasoning, a bare
+    `</think>`, then the answer. `utilities/think_filter.py` holds back a possible partial tag;
+    on the tag, Chat and Code send `{"replace": text}` and the browser shows the answer alone;
+    Web strips it per step. History and the study record keep only the answer.
+  - Per-message **Copy** (`CopyButton.tsx`, with an execCommand fallback where the clipboard API
+    is refused) in Chat, Web and both Code views; the header's Copy is gone. Settings: the Conduct
+    on/off switch is gone (always on); Study controls show only for the owner.
 - `server/server.sh install` waits for the old service to unload before starting the new one:
   loading it too soon failed with "Bootstrap failed: 5: Input/output error" and left the server
   down until it was started again.

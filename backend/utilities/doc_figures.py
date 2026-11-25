@@ -47,9 +47,17 @@ LOOK_MAX_SIDE = 1280
 
 # What counts as a figure on a PDF page
 _MIN_IMAGE_SHARE = 0.03     # smaller pictures are logos and icons
-_MIN_DRAWINGS = 25          # vector paths: a chart or diagram drawn as lines
 _SCANNED_SHARE = 0.5        # a picture this big and
 _SCANNED_TEXT_CHARS = 80    # less text than this = a scanned page
+# A chart or diagram drawn as vector shapes: at least this many shapes,
+# together covering at least this share of the page. Thin rules (table
+# lines, fraction bars, underlines) and shaded table rows aren't shapes:
+# counting every path made table and equation pages "figures", and they
+# took 10-15 s each to describe, while a plain bar chart was missed.
+_MIN_SHAPES = 3
+_MIN_SHAPE_SHARE = 0.015
+_RULE_PT = 1.5              # thinner than this is a line, not a shape
+_BAND_HEIGHT_PT = 30        # a wide band this short is a shaded row
 
 Figures = Dict[int, Tuple[str, str]]  # page or picture number -> (kind, description)
 
@@ -89,8 +97,27 @@ def _describe(model: str, prompt: str, image_b64: str, tokens: Dict[str, int], l
 
 # -- PDF pages --------------------------------------------------------------------
 
+def _drawn_figure(page: "pymupdf.Page") -> bool:
+    """Whether the page has a chart or diagram drawn as vector shapes."""
+    width, height = page.rect.width, page.rect.height
+    area = width * height or 1
+    shapes, covered = 0, 0.0
+    for d in page.get_drawings():
+        r = d["rect"]
+        if min(r.width, r.height) < _RULE_PT:
+            continue  # a rule: table line, fraction bar, underline, axis
+        if r.width > 0.4 * width and r.height < _BAND_HEIGHT_PT:
+            continue  # a shaded table row or heading band
+        if r.width * r.height > 0.5 * area:
+            continue  # a page frame or background
+        shapes += 1
+        covered += r.width * r.height
+    return shapes >= _MIN_SHAPES and covered >= _MIN_SHAPE_SHARE * area
+
+
 def _page_kind(page: "pymupdf.Page") -> Optional[str]:
-    """'scanned', 'figure', or None for a page of plain text."""
+    """'scanned', 'figure', or None for a page of plain text (tables and
+    equations included: their text is already read)."""
     area = page.rect.width * page.rect.height or 1
     shares = [(x1 - x0) * (y1 - y0) / area for x0, y0, x1, y1 in (i["bbox"] for i in page.get_image_info())]
     largest = max(shares, default=0)
@@ -99,7 +126,7 @@ def _page_kind(page: "pymupdf.Page") -> Optional[str]:
     if largest >= _MIN_IMAGE_SHARE:
         return "figure"
     try:
-        return "figure" if len(page.get_drawings()) >= _MIN_DRAWINGS else None
+        return "figure" if _drawn_figure(page) else None
     except Exception:
         return None
 
@@ -116,6 +143,9 @@ def _describe_pdf(path: str, name: str, model: str, tokens: Dict[str, int]) -> I
     figures: Figures = {}
     with pymupdf.open(path) as doc:
         pages = [(i + 1, kind) for i, page in enumerate(doc) if (kind := _page_kind(page))]
+        # Counts only, never the document's name or content
+        logger.info("Figure pages: %d of %d (describing %d)", len(pages), doc.page_count,
+                    min(len(pages), MAX_FIGURE_PAGES))
         for page_num, _ in pages[MAX_FIGURE_PAGES:]:
             figures[page_num] = ("unread", "")
         pages = pages[:MAX_FIGURE_PAGES]
@@ -233,6 +263,7 @@ def look_at_pages(store, args: dict) -> Tuple[str, List[str], str]:
         if not pages:
             return f"{name} has pages 1 to {doc.page_count}; ask for pages in that range.", [], "Looking for a page…"
         images = [render_page(doc, p, LOOK_MAX_SIDE) for p in pages]
+    logger.info("look_at_pages: %d page(s)", len(pages))
     listed = ", ".join(str(p) for p in pages)
     word = "page" if len(pages) == 1 else "pages"
     return (

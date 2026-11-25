@@ -25,6 +25,7 @@ from utilities.rag_store import RagStore
 from utilities.doc_loaders import extract_document, segments_to_text
 from utilities import doc_figures, web_tools
 from utilities.cloud_estimate import new_tokens
+from utilities.think_filter import strip_leak
 from utilities.main_model import KEEP_ALIVE, MAIN_MODEL
 
 
@@ -244,108 +245,117 @@ class WebChatSession:
         user_msg: Dict[str, Any] = {"role": "user", "content": user_input}
         if images:
             user_msg["images"] = images
+        turn_start = len(self.messages)
         self.messages.append(user_msg)
-        got_assistant_reply = False
+        answer_parts: List[str] = []
         self.answer_tokens = {"input": 0, "output": 0}
         # Uploaded PDFs are kept, so the model may look at their pages
         can_look = bool(self.rag.kept_files())
 
-        for iteration in range(1, MAX_ITERATIONS + 1):
-            logger.info("WebChat iteration %d/%d", iteration, MAX_ITERATIONS)
+        completed = False
+        try:
+            for iteration in range(1, MAX_ITERATIONS + 1):
+                logger.info("WebChat iteration %d/%d", iteration, MAX_ITERATIONS)
 
-            call_messages = [
-                {"role": "system", "content": self._system_content(retrieved_context, can_look)}
-            ] + self.messages
-
-            try:
-                response = ollama_chat(
-                    model=self.model,
-                    keep_alive=KEEP_ALIVE,
-                    messages=call_messages,
-                    tools=[web_search, web_fetch] + ([doc_figures.PAGE_TOOL] if can_look else []),
-                    think=ENABLE_THINKING,
-                )
-            except Exception as e:
-                logger.exception("ERROR calling model: %s", e)
-                if not got_assistant_reply:
-                    # Keep history consistent: drop the failed user turn
-                    if self.messages and isinstance(self.messages[-1], dict) \
-                            and self.messages[-1].get("role") == "user":
-                        self.messages.pop()
-                yield {"type": "error", "error": str(e)}
-                return
-
-            prompt_tokens = getattr(response, "prompt_eval_count", 0) or 0
-            self.answer_tokens["input"] += new_tokens(prompt_tokens, self._prompt_tokens)
-            self.answer_tokens["output"] += getattr(response, "eval_count", 0) or 0
-            self._prompt_tokens = prompt_tokens
-
-            content = getattr(response.message, "content", None)
-            if content:
-                got_assistant_reply = True
-                yield {"type": "assistant", "content": content}
-
-            self.messages.append(response.message)
-
-            tool_calls = getattr(response.message, "tool_calls", None)
-            if not tool_calls:
-                break
-
-            for tool_call in tool_calls:
-                tool_name = tool_call.function.name
-                try:
-                    tool_args = _normalize_tool_args(tool_call.function.arguments)
-                except (ValueError, TypeError) as e:
-                    self.messages.append(
-                        {"role": "tool", "tool_name": tool_name, "content": f"Bad arguments: {e}"}
-                    )
-                    continue
-
-                if tool_name == "look_at_pages":
-                    content, page_images, status = doc_figures.look_at_pages(self.rag, tool_args)
-                    yield {"type": "status", "text": status}
-                    tool_msg: Dict[str, Any] = {"role": "tool", "tool_name": tool_name, "content": content}
-                    if page_images:
-                        tool_msg["images"] = page_images
-                    self.messages.append(tool_msg)
-                    continue
-
-                yield {"type": "status", "text": _tool_status_text(tool_name, tool_args)}
-
-                fn = self.available_tools.get(tool_name)
-                if not fn:
-                    msg = f"Tool {tool_name} not found"
-                    logger.error(msg)
-                    self.messages.append(
-                        {"role": "tool", "tool_name": tool_name, "content": msg}
-                    )
-                    continue
+                call_messages = [
+                    {"role": "system", "content": self._system_content(retrieved_context, can_look)}
+                ] + self.messages
 
                 try:
-                    # Never the arguments: they're the search or the page address
-                    logger.info("Calling tool %s", tool_name)
-                    result = fn(**tool_args)
-                    result_str = str(result)[:MAX_TOOL_RESULT_LENGTH]
-                    self.messages.append(
-                        {"role": "tool", "tool_name": tool_name, "content": result_str}
+                    response = ollama_chat(
+                        model=self.model,
+                        keep_alive=KEEP_ALIVE,
+                        messages=call_messages,
+                        tools=[web_search, web_fetch] + ([doc_figures.PAGE_TOOL] if can_look else []),
+                        think=ENABLE_THINKING,
                     )
-                    logger.info("Tool %s OK", tool_name)
                 except Exception as e:
-                    # 401s, timeouts, etc. — non-fatal, the model sees the error
-                    logger.warning("Tool %s failed (%s)", tool_name, type(e).__name__)
-                    yield {"type": "status", "text": f"{tool_name} failed: {e}"}
-                    self.messages.append(
-                        {
-                            "role": "tool",
-                            "tool_name": tool_name,
-                            "content": f"Error calling {tool_name}: {e}",
-                        }
-                    )
+                    logger.exception("ERROR calling model: %s", e)
+                    yield {"type": "error", "error": str(e)}
+                    return
 
-        # Pages looked at served this answer; later questions don't carry them
-        for m in self.messages:
-            if isinstance(m, dict) and m.get("role") == "tool":
-                m.pop("images", None)
+                prompt_tokens = getattr(response, "prompt_eval_count", 0) or 0
+                self.answer_tokens["input"] += new_tokens(prompt_tokens, self._prompt_tokens)
+                self.answer_tokens["output"] += getattr(response, "eval_count", 0) or 0
+                self._prompt_tokens = prompt_tokens
+
+                # Reasoning written into the answer by mistake: keep what
+                # follows it (utilities/think_filter.py)
+                content = strip_leak(getattr(response.message, "content", None) or "")
+                response.message.content = content
+                if content:
+                    answer_parts.append(content)
+                    yield {"type": "assistant", "content": content}
+
+                self.messages.append(response.message)
+
+                tool_calls = getattr(response.message, "tool_calls", None)
+                if not tool_calls:
+                    break
+
+                for tool_call in tool_calls:
+                    tool_name = tool_call.function.name
+                    try:
+                        tool_args = _normalize_tool_args(tool_call.function.arguments)
+                    except (ValueError, TypeError) as e:
+                        self.messages.append(
+                            {"role": "tool", "tool_name": tool_name, "content": f"Bad arguments: {e}"}
+                        )
+                        continue
+
+                    if tool_name == "look_at_pages":
+                        content, page_images, status = doc_figures.look_at_pages(self.rag, tool_args)
+                        yield {"type": "status", "text": status}
+                        tool_msg: Dict[str, Any] = {"role": "tool", "tool_name": tool_name, "content": content}
+                        if page_images:
+                            tool_msg["images"] = page_images
+                        self.messages.append(tool_msg)
+                        continue
+
+                    yield {"type": "status", "text": _tool_status_text(tool_name, tool_args)}
+
+                    fn = self.available_tools.get(tool_name)
+                    if not fn:
+                        msg = f"Tool {tool_name} not found"
+                        logger.error(msg)
+                        self.messages.append(
+                            {"role": "tool", "tool_name": tool_name, "content": msg}
+                        )
+                        continue
+
+                    try:
+                        # Never the arguments: they're the search or the page address
+                        logger.info("Calling tool %s", tool_name)
+                        result = fn(**tool_args)
+                        result_str = str(result)[:MAX_TOOL_RESULT_LENGTH]
+                        self.messages.append(
+                            {"role": "tool", "tool_name": tool_name, "content": result_str}
+                        )
+                        logger.info("Tool %s OK", tool_name)
+                    except Exception as e:
+                        # 401s, timeouts, etc. — non-fatal, the model sees the error
+                        logger.warning("Tool %s failed (%s)", tool_name, type(e).__name__)
+                        yield {"type": "status", "text": f"{tool_name} failed: {e}"}
+                        self.messages.append(
+                            {
+                                "role": "tool",
+                                "tool_name": tool_name,
+                                "content": f"Error calling {tool_name}: {e}",
+                            }
+                        )
+
+            completed = True
+        finally:
+            # Keep the question and the answer as the person saw it; drop the
+            # search results and pages behind it. They served this answer, and
+            # kept, they filled the model's 32K context within a few questions:
+            # Ollama then cut the oldest messages, the question among them, and
+            # the model failed ("no user query found in messages"). A failed or
+            # stopped turn goes entirely, so the next question starts clean.
+            if completed and answer_parts:
+                self.messages[turn_start + 1:] = [{"role": "assistant", "content": "\n\n".join(answer_parts)}]
+            else:
+                del self.messages[turn_start:]
 
     def ask(self, user_input: str) -> str:
         """

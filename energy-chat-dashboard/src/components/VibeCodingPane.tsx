@@ -3,6 +3,8 @@ import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { ApiError, streamAgentChat, resetAgent, withAgentFiles, type AgentEvent } from "../api";
 import Composer from "./Composer";
+import CopyButton from "./CopyButton";
+import { studyLog } from "../study";
 
 /* ── inject keyframes once ── */
 const STYLE_ID = "vibe-agent-anims";
@@ -18,7 +20,7 @@ if (!document.getElementById(STYLE_ID)) {
 
 /* ── types ── */
 type ChatEntry =
-  | { kind: "user"; text: string }
+  | { kind: "user"; text: string; files?: string[] }
   | { kind: "assistant"; text: string }
   | { kind: "tool_start"; tool: string; args: Record<string, any> }
   | { kind: "tool_result"; tool: string; ok: boolean; content: string }
@@ -67,8 +69,7 @@ export default function VibeCodingPane({ model }: Props) {
     setFiles([]);
     setBusy(true);
 
-    const names = sending.map((f) => f.name).join(", ");
-    setEntries((prev) => [...prev, { kind: "user", text: names ? `${trimmed}\n\n📎 ${names}` : trimmed }]);
+    setEntries((prev) => [...prev, { kind: "user", text: trimmed, files: sending.length ? sending.map((f) => f.name) : undefined }]);
 
     let prompt = trimmed;
     try {
@@ -168,6 +169,7 @@ export default function VibeCodingPane({ model }: Props) {
   }
 
   async function handleReset() {
+    studyLog("reset", { mode: "agent" });
     abortRef.current?.();
     try {
       await resetAgent(activeModel);
@@ -255,6 +257,8 @@ function EntryRow({ entry }: { entry: ChatEntry }) {
             fontSize: 14,
           }}>
             {entry.text}
+            {entry.files && <div className="bubble-files">📎 {entry.files.join(", ")}</div>}
+            <div className="bubble-actions"><CopyButton text={entry.text} what="prompt" mode="agent" /></div>
           </div>
         </div>
       );
@@ -270,6 +274,7 @@ function EntryRow({ entry }: { entry: ChatEntry }) {
             lineHeight: 1.6,
           }}>
             <ReactMarkdown remarkPlugins={[remarkGfm]}>{entry.text}</ReactMarkdown>
+            <div className="bubble-actions"><CopyButton text={entry.text} what="answer" mode="agent" /></div>
           </div>
         </div>
       );
