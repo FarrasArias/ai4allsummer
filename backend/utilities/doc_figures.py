@@ -235,11 +235,17 @@ PAGE_TOOL = {
     },
 }
 
+# Only for pictures: looking at a page costs about 1,300 tokens of picture
+# reading (~15 s). Asked to "look when the excerpts lack detail", the model
+# also used it to hunt for text the excerpts didn't include, which took a
+# follow-up question from ~25 s to 3 minutes.
 PAGE_TOOL_RULE = (
     "Excerpts may include descriptions of figures and scanned pages, marked [Figure on page N, "
-    "as read by the model]. They are summaries. When a question needs detail they don't give, "
-    f"call look_at_pages with the document's name and up to {MAX_LOOK_PAGES} page numbers to "
-    "see the pages themselves."
+    "as read by the model]. They are summaries. When a question is about a figure or scanned "
+    "page and needs detail its description doesn't give, call look_at_pages with the document's "
+    f"name and up to {MAX_LOOK_PAGES} page numbers to see the pages themselves. Don't use it to "
+    "look for text the excerpts don't include: the excerpts are already the best matches from "
+    "the documents' text."
 )
 
 

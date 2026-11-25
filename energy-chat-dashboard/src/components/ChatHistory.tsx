@@ -1,14 +1,24 @@
 import { useEffect, useRef, useState } from "react";
-import ReactMarkdown from "react-markdown";
+import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
-import type { InferenceMetrics } from "../api";
+import type { InferenceMetrics, Source } from "../api";
 import { formatEnergy } from "../format";
 import CloudEstimate from "./CloudEstimate";
 import CopyButton from "./CopyButton";
+import Sources, { linkCitations } from "./Sources";
+import { studyLog } from "../study";
 
 /* files: names of what was attached to a sent message; images: small
-   copies of the pictures among them (thumbs.ts) */
-export type Msg = { role: "user" | "bot"; text: string; metrics?: InferenceMetrics; files?: string[]; images?: string[] };
+   copies of the pictures among them (thumbs.ts); sources: the excerpts
+   from the person's documents an answer cites as [n] */
+export type Msg = {
+  role: "user" | "bot";
+  text: string;
+  metrics?: InferenceMetrics;
+  files?: string[];
+  images?: string[];
+  sources?: Source[];
+};
 type Props = {
   messages: Msg[];
   /* Which tab this is, for the study record of copies */
@@ -36,11 +46,53 @@ const THINKING_MESSAGES = [
   "Composing final answer...",
 ];
 
+/* How answers' Markdown is drawn. Defined once, outside the component:
+   built inline, every re-render (the energy meter updates about once a
+   second) gave React new component types, so it rebuilt every answer's
+   elements, losing a text selection or a click on a citation. */
+const REMARK_PLUGINS = [remarkGfm];
+const MARKDOWN: Components = {
+  strong: ({ node, ...props }) => <strong className="markdown-bold" {...props} />,
+  em: ({ node, ...props }) => <em className="markdown-italic" {...props} />,
+  h1: ({ node, ...props }) => <h1 className="markdown-h1" {...props} />,
+  h2: ({ node, ...props }) => <h2 className="markdown-h2" {...props} />,
+  ul: ({ node, ...props }) => <ul className="markdown-ul" {...props} />,
+  ol: ({ node, ...props }) => <ol className="markdown-ol" {...props} />,
+  li: ({ node, ...props }) => <li className="markdown-li" {...props} />,
+  code: ({ node, ...props }) => (
+    <pre className="markdown-code-block">
+      <code {...props} />
+    </pre>
+  ),
+  table: ({ node, ...props }) => (
+    <div className="markdown-table-wrap">
+      <table className="markdown-table" {...props} />
+    </div>
+  ),
+  th: ({ node, ...props }) => <th className="markdown-th" {...props} />,
+  td: ({ node, ...props }) => <td className="markdown-td" {...props} />,
+  // Citations (Sources.tsx linkCitations) become buttons; ChatHistory's
+  // openCitation handles their clicks
+  a: ({ node, href, children, ...props }) => {
+    const cite = href?.match(/^#cite-(\d+)$/);
+    if (cite) {
+      return (
+        <button type="button" className="cite" data-cite={cite[1]} title="Show this source">
+          {cite[1]}
+        </button>
+      );
+    }
+    return <a href={href} target="_blank" rel="noreferrer" {...props}>{children}</a>;
+  },
+};
+
 export default function ChatHistory({ messages, mode, isStreaming = false, thinkingMode = "fast", isWaitingForModel = false, waitingLabel = null }: Props) {
   const ref = useRef<HTMLDivElement | null>(null);
   const [thinkingMessageIndex, setThinkingMessageIndex] = useState(0);
   // A picture opened large
   const [zoomed, setZoomed] = useState<string | null>(null);
+  // The source opened under an answer: which message, which source
+  const [openSource, setOpenSource] = useState<{ msg: number; n: number } | null>(null);
 
   useEffect(() => {
     if (!zoomed) return;
@@ -70,10 +122,24 @@ export default function ChatHistory({ messages, mode, isStreaming = false, think
     return () => clearInterval(interval);
   }, [isStreaming, thinkingMode]);
 
+  // A citation [n] in an answer opens that source below it. One handler for
+  // all of them: the buttons come from MARKDOWN, which can't hold state
+  function openCitation(e: React.MouseEvent) {
+    const btn = (e.target as HTMLElement).closest<HTMLElement>("button.cite");
+    const msg = btn?.closest<HTMLElement>("[data-msg]");
+    if (!btn || !msg) return;
+    const n = Number(btn.dataset.cite);
+    const i = Number(msg.dataset.msg);
+    setOpenSource({ msg: i, n });
+    studyLog("open_source", { mode, n, from: "citation" });
+    requestAnimationFrame(() =>
+      msg.querySelector(`#source-${n}`)?.scrollIntoView({ block: "nearest", behavior: "smooth" }));
+  }
+
   return (
-    <div className="chat-history" ref={ref} aria-label="Chat history">
+    <div className="chat-history" ref={ref} aria-label="Chat history" onClick={openCitation}>
       {messages.map((m, i) => (
-        <div key={i} className={`chat-bubble ${m.role}`}>
+        <div key={i} className={`chat-bubble ${m.role}`} data-msg={i}>
           {/* Avatar */}
           {m.role === "bot" && (
             <div className="chat-avatar bot-avatar" aria-hidden="true">U</div>
@@ -89,48 +155,19 @@ export default function ChatHistory({ messages, mode, isStreaming = false, think
               </div>
             )}
             <ReactMarkdown
-              remarkPlugins={[remarkGfm]}
-              components={{
-                strong: ({ node, ...props }) => (
-                  <strong className="markdown-bold" {...props} />
-                ),
-                em: ({ node, ...props }) => (
-                  <em className="markdown-italic" {...props} />
-                ),
-                h1: ({ node, ...props }) => (
-                  <h1 className="markdown-h1" {...props} />
-                ),
-                h2: ({ node, ...props }) => (
-                  <h2 className="markdown-h2" {...props} />
-                ),
-                ul: ({ node, ...props }) => (
-                  <ul className="markdown-ul" {...props} />
-                ),
-                ol: ({ node, ...props }) => (
-                  <ol className="markdown-ol" {...props} />
-                ),
-                li: ({ node, ...props }) => (
-                  <li className="markdown-li" {...props} />
-                ),
-                code: ({ node, ...props }) => (
-                  <pre className="markdown-code-block">
-                    <code {...props} />
-                  </pre>
-                ),
-                table: ({ node, ...props }) => (
-                  <div className="markdown-table-wrap">
-                    <table className="markdown-table" {...props} />
-                  </div>
-                ),
-                thead: ({ node, ...props }) => <thead {...props} />,
-                tbody: ({ node, ...props }) => <tbody {...props} />,
-                tr: ({ node, ...props }) => <tr {...props} />,
-                th: ({ node, ...props }) => <th className="markdown-th" {...props} />,
-                td: ({ node, ...props }) => <td className="markdown-td" {...props} />,
-              }}
+              remarkPlugins={REMARK_PLUGINS}
+              components={MARKDOWN}
             >
-              {m.text}
+              {m.sources?.length ? linkCitations(m.text, m.sources.length) : m.text}
             </ReactMarkdown>
+            {m.role === "bot" && m.sources && m.sources.length > 0 && (
+              <Sources
+                sources={m.sources}
+                open={openSource?.msg === i ? openSource.n : null}
+                onToggle={(n) => setOpenSource(n === null ? null : { msg: i, n })}
+                mode={mode}
+              />
+            )}
             {m.files && m.files.length > 0 && (
               <div className="bubble-files">📎 {m.files.join(", ")}</div>
             )}

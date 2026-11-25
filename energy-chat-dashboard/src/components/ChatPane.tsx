@@ -2,7 +2,7 @@ import { useEffect, useState, useRef } from "react";
 import ChatHistory, { type Msg } from "./ChatHistory";
 import Composer from "./Composer";
 import EmptyState from "./EmptyState";
-import { ApiError, streamChat, streamAgentChat, withAgentFiles, getRagDocuments, type AgentEvent } from "../api";
+import { ApiError, streamChat, streamAgentChat, withAgentFiles, getRagDocuments, type AgentEvent, type Source } from "../api";
 import { thumbnailsFor } from "../thumbs";
 import { studyLog } from "../study";
 
@@ -42,6 +42,13 @@ export default function ChatPane({
     const [files, setFiles] = useState<File[]>([]);
     const [thinkingMode, setThinkingMode] = useState<ThinkingMode>("fast");
     const [agentMode, setAgentMode] = useState(false);
+    // Answer from the stored documents only (or say it isn't in them)
+    const [docsOnly, setDocsOnly] = useState<boolean>(() => {
+        try { return localStorage.getItem("ai4all.chat.docsOnly") === "1"; } catch { return false; }
+    });
+    useEffect(() => {
+        try { localStorage.setItem("ai4all.chat.docsOnly", docsOnly ? "1" : "0"); } catch { /* ignore */ }
+    }, [docsOnly]);
     const [isStreaming, setIsStreaming] = useState(false);
     const [statusText, setStatusText] = useState<string | null>(null);
     const [serverDocs, setServerDocs] = useState<string[]>([]);
@@ -158,10 +165,18 @@ export default function ChatPane({
             agentAbortRef.current = abort;
         } else {
             let acc = "";
+            let sources: Source[] | undefined;
             let firstDeltaReceived = false;
+            const showAnswer = () => setMessages((m) => {
+                const withoutBotTail = m[m.length - 1]?.role === "bot" ? m.slice(0, -1) : m;
+                return [...withoutBotTail, { role: "bot", text: acc, sources }];
+            });
             try {
                 const metrics = await streamChat(
-                    { prompt: text, model: activeModel, files: sending, thinkingMode },
+                    {
+                        prompt: text, model: activeModel, files: sending, thinkingMode,
+                        docMode: docsOnly ? "only" : "general",
+                    },
                     (delta: string) => {
                         if (!firstDeltaReceived) {
                             firstDeltaReceived = true;
@@ -169,20 +184,15 @@ export default function ChatPane({
                             setStatusText(null);
                         }
                         acc += delta;
-                        setMessages((m) => {
-                            const withoutBotTail = m[m.length - 1]?.role === "bot" ? m.slice(0, -1) : m;
-                            return [...withoutBotTail, { role: "bot", text: acc }];
-                        });
+                        showAnswer();
                     },
                     undefined,
                     (status: string) => setStatusText(status),
-                    (text: string) => {
-                        acc = text;
-                        setMessages((m) => {
-                            const withoutBotTail = m[m.length - 1]?.role === "bot" ? m.slice(0, -1) : m;
-                            return [...withoutBotTail, { role: "bot", text: acc }];
-                        });
+                    (replaced: string) => {
+                        acc = replaced;
+                        showAnswer();
                     },
+                    (found: Source[]) => { sources = found; },
                 );
                 if (metrics) {
                     setMessages((m) => {
@@ -252,6 +262,22 @@ export default function ChatPane({
                     <span className="input-pill-icon">🧠</span>
                     Deep think
                 </button>
+
+                {!agentMode && (serverDocs.length > 0 || files.some((f) => !f.type.startsWith("image/"))) && (
+                    <button
+                        className={`input-pill ${docsOnly ? "active" : ""}`}
+                        onClick={() => {
+                            setDocsOnly(!docsOnly);
+                            studyLog("docs_only", { on: !docsOnly });
+                        }}
+                        title={docsOnly
+                            ? "Answering from your documents only. Click to also use general knowledge."
+                            : "Answer from your documents only: if they don't say, it tells you instead of guessing"}
+                    >
+                        <span className="input-pill-icon">📄</span>
+                        Docs only
+                    </button>
+                )}
 
                 {allowAgent && (
                     <button

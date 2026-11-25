@@ -9,8 +9,8 @@ from typing import List, Dict, Optional
 
 import ollama
 
-from utilities.rag_store import RagStore
-from utilities.doc_loaders import extract_document, segments_to_text
+from utilities.rag_store import RagStore, public_sources, with_excerpts
+from utilities.doc_loaders import document_title, extract_document, segments_to_text
 from utilities import doc_figures
 from utilities.cloud_estimate import new_tokens
 from utilities.think_filter import ThinkLeakFilter
@@ -24,6 +24,7 @@ logging.basicConfig(
     format="%(asctime)s - %(levelname)s - %(message)s"
 )
 logger = logging.getLogger(__name__)
+
 
 
 class OllamaChat:
@@ -147,7 +148,7 @@ class OllamaChat:
             # Prefer RAG indexing: chunks are embedded now and only the
             # relevant ones are retrieved per question. If embeddings are
             # unavailable, fall back to stuffing the full text into context.
-            rag_info = self.rag.add_document(path.name, segments)
+            rag_info = self.rag.add_document(path.name, segments, title=document_title(str(path)))
             if rag_info is None:
                 banner = (
                     "\n\n"
@@ -249,23 +250,22 @@ class OllamaChat:
         self.rag.clear()
         logger.info("✓ Reset complete")
 
-    def _build_messages(self, retrieved_context: str = "", can_look: bool = False) -> List[Dict[str, object]]:
+    def _build_messages(self, can_look: bool = False) -> List[Dict[str, object]]:
         """
-        Build the list of messages to send to Ollama, including:
+        The messages for Ollama: one system message, then the conversation.
 
-          - One system message with base study instructions (always).
-          - Retrieved document excerpts (RAG) for the current question, if any;
-            otherwise the full document context (legacy fallback).
-          - Full conversation history (user + assistant turns).
+        The system message stays the same from one question to the next
+        (only the whole-document fallback adds to it), so Ollama can reuse
+        what it has already read of the conversation. Excerpts from the
+        user's documents go with the current question instead (with_excerpts):
+        in the system message they changed it every turn, and Ollama re-read
+        the whole conversation for every question.
         """
-        messages: List[Dict[str, object]] = []
-
-        # Base study + no-charts instruction (always on)
         # Making charts is off for the study; describing the user's own
         # pictures and the figures in their documents is not. (The old
         # wording, "do NOT ... describe ... figures", had the model refuse
         # to talk about the figures it had just been shown.)
-        base_system = (
+        system_content = (
             "You are a helpful assistant for a research study on how people use large "
             "language models.\n"
             "For now, do NOT create or suggest any charts, graphs, plots or other "
@@ -273,35 +273,32 @@ class OllamaChat:
             "respond with a written explanation instead. Describing and explaining "
             "pictures the user attaches, and figures in their documents, is fine."
         )
-
-        if retrieved_context:
-            doc_system = (
-                "Relevant excerpts retrieved from the user's uploaded documents are "
-                "shown below. Use them to answer when relevant, and mention which "
-                "document you are referencing. If the excerpts don't contain the "
-                "answer, use your general knowledge to help the user.\n\n"
-                f"{retrieved_context}"
-            )
-            system_content = base_system + "\n\n" + doc_system
-        elif self.document_context:
-            doc_system = (
-                "You have access to the following documents. Use them to answer "
+        if self.document_context:
+            # Embeddings unavailable: the whole documents, as before
+            system_content += (
+                "\n\nYou have access to the following documents. Use them to answer "
                 "questions when relevant. If the documents don't contain the answer, "
                 "use your general knowledge to help the user.\n"
                 "When citing information from documents, mention which document you "
                 "are referencing.\n\n"
                 f"{self.document_context}"
             )
-            system_content = base_system + "\n\n" + doc_system
-        else:
-            system_content = base_system
         if can_look:
             system_content += "\n\n" + doc_figures.PAGE_TOOL_RULE
 
-        messages.append({"role": "system", "content": system_content})
+        messages: List[Dict[str, object]] = [{"role": "system", "content": system_content}]
         messages.extend(self.conversation_history)
         return messages
 
+    def _previous_question(self) -> Optional[str]:
+        """The user's last question before the current one, for follow-ups."""
+        users = [m for m in self.conversation_history if m.get("role") == "user"]
+        return str(users[-2]["content"]) if len(users) >= 2 else None
+
+    def _search(self, question: str) -> List[dict]:
+        if not self.rag.has_documents():
+            return []
+        return self.rag.search(question, previous=self._previous_question())
 
     def chat(
         self,
@@ -322,11 +319,6 @@ class OllamaChat:
                 "Context near limit – consider clearing history or documents."
             )
 
-        # Retrieve document excerpts relevant to this question (RAG)
-        retrieved_context = ""
-        if self.rag.has_documents():
-            retrieved_context = self.rag.build_context(user_message)
-
         # Append user message to history (images are base64 strings and
         # require a vision-capable model, e.g. qwen2.5vl)
         user_msg: Dict[str, object] = {"role": "user", "content": user_message}
@@ -334,7 +326,11 @@ class OllamaChat:
             user_msg["images"] = images
         self.conversation_history.append(user_msg)
 
-        messages = self._build_messages(retrieved_context)
+        # Document excerpts relevant to this question go with it
+        hits = self._search(user_message)
+        messages = self._build_messages()
+        if hits:
+            messages[-1] = with_excerpts(user_msg, hits, "general")
 
         try:
             response = ollama.chat(
@@ -365,6 +361,7 @@ class OllamaChat:
         user_message: str,
         thinking_mode: str = "fast",
         images: Optional[List[str]] = None,
+        doc_mode: str = "general",
     ):
         """
         Streaming chat generator for use by servers:
@@ -375,6 +372,12 @@ class OllamaChat:
         - thinking_mode controls generation style (fast vs deep) for the SAME model.
         - images: optional base64-encoded images attached to this message
           (requires a vision-capable model, e.g. qwen2.5vl).
+        - doc_mode: "general" answers from the user's documents and general
+          knowledge; "only" from the documents alone, saying when they don't
+          have the answer.
+        Yields {"sources": [...]} once, before the answer, when excerpts from
+        the user's documents go with the question: the answer cites them as
+        [1], [2].
         """
         context_info = self._check_context_size()
         if context_info["utilization_pct"] > 90:
@@ -404,21 +407,27 @@ class OllamaChat:
         # energy-metered window in server.py.
         # NOTE: this generator yields str chunks (response text) and dict
         # events ({"status": ...} progress traces) — the server tells them apart.
-        retrieved_context = ""
-        if self.rag.has_documents():
-            yield {"status": "Searching your documents…"}
-            retrieved_context = self.rag.build_context(user_message)
-
         # Append user message, then build messages
         user_msg: Dict[str, object] = {"role": "user", "content": user_message}
         if images:
             user_msg["images"] = images
         self.conversation_history.append(user_msg)
         self._last_user_prompt_tokens = self._estimate_tokens(user_message)
+
+        hits: List[dict] = []
+        if self.rag.has_documents():
+            yield {"status": "Searching your documents…"}
+            hits = self._search(user_message)
+            if hits:
+                yield {"sources": public_sources(hits)}
         # Uploaded PDFs are kept, so the model may look at their pages when a
         # figure's stored description isn't enough
         can_look = bool(self.rag.kept_files())
-        messages = self._build_messages(retrieved_context, can_look)
+        messages = self._build_messages(can_look)
+        if hits:
+            # The excerpts go with this question only; the history keeps the
+            # question as it was asked
+            messages[-1] = with_excerpts(user_msg, hits, doc_mode)
 
         full_response = ""
         self.answer_tokens = {"input": 0, "output": 0}

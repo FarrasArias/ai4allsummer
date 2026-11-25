@@ -122,6 +122,7 @@ class Turn:
         self.parts: list[str] = []
         self.notes: list[str] = []
         self.error: Optional[str] = None
+        self.sources: list = []
         self.started = time.time()
 
     def text(self, chunk: str) -> None:
@@ -132,6 +133,11 @@ class Turn:
         """What was shown so far is replaced (think_filter.py)."""
         if self.on:
             self.parts = [text] if text else []
+
+    def set_sources(self, sources: list) -> None:
+        """The document excerpts sent with the question: where each is from."""
+        if self.on:
+            self.sources = [{k: s.get(k) for k in ("n", "source", "page", "section")} for s in sources]
 
     def note(self, status: str) -> None:
         # Progress lines say what happened: searches, pages looked at
@@ -153,6 +159,7 @@ class Turn:
             model_used=self.model,
             response="".join(self.parts),
             notes=self.notes,
+            sources=self.sources,
             error=self.error,
             seconds=round(time.time() - self.started, 1),
             **self.extra,
@@ -189,8 +196,8 @@ def _events(path: Path):
 
 
 _CSV_FIELDS = [
-    "time", "user", "mode", "prompt", "files", "deep_think", "model_shown", "model_used",
-    "response", "notes", "error", "seconds", "energy_wh", "cloud_wh", "input_tokens", "output_tokens",
+    "time", "user", "mode", "prompt", "files", "deep_think", "docs_only", "model_shown", "model_used",
+    "response", "sources", "notes", "error", "seconds", "energy_wh", "cloud_wh", "input_tokens", "output_tokens",
 ]
 
 
@@ -209,5 +216,8 @@ def turns_csv(username: Optional[str] = None) -> str:
             row = dict(ev)
             row["files"] = "; ".join(f.get("name", "") for f in ev.get("files") or [] if isinstance(f, dict))
             row["notes"] = " | ".join(ev.get("notes") or [])
+            row["sources"] = "; ".join(
+                f"[{x.get('n')}] {x.get('source')}" + (f" p.{x['page']}" if x.get("page") is not None else "")
+                for x in ev.get("sources") or [] if isinstance(x, dict))
             writer.writerow(row)
     return out.getvalue()

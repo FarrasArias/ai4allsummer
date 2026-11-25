@@ -126,3 +126,5 @@ configs/about.md
 __pychache__
 
 .vs
+# RAG test papers: downloaded by python -m eval.rag_eval --fetch
+eval/docs/

@@ -433,10 +433,12 @@ def chat(
     thinking_mode: str = Form("fast"),
     files: Optional[List[UploadFile]] = File(None),
     shown_model: str = Form(""),
+    doc_mode: str = Form("general"),
     user: User = Depends(current_user),
 ) -> StreamingResponse:
     """
     Streams text chunks as Server-Sent Events (text/event-stream).
+    doc_mode: "only" answers from the user's documents alone (chat_core).
     shown_model: the name picked in the model menu, which is a mock-up: every
     answer comes from `model`. Kept in the study record.
     """
@@ -466,8 +468,9 @@ def chat(
         meter.start()
         doc_tokens = {"input": 0, "output": 0}
         answered = False
+        doc_only = doc_mode == "only"
         turn = study_log.Turn(user, "chat", prompt, attached, shown_model, model,
-                              deep_think=thinking_mode == "deep")
+                              deep_think=thinking_mode == "deep", docs_only=doc_only)
 
         try:
             # Load uploaded docs into the engine's document window, once
@@ -486,12 +489,15 @@ def chat(
                 prompt,
                 thinking_mode=thinking_mode,
                 images=images_b64 or None,
+                doc_mode="only" if doc_only else "general",
             ):
                 # str chunks are response text; dict chunks are progress
                 # events like {"status": "Searching your documents…"}
                 if isinstance(chunk, dict):
                     if "replace" in chunk:
                         turn.replace(chunk["replace"])
+                    if "sources" in chunk:
+                        turn.set_sources(chunk["sources"])
                     turn.note(chunk.get("status", ""))
                     payload = chunk
                 else:
@@ -542,6 +548,12 @@ def reset_chat(model: str = Form(...), user: User = Depends(current_user)):
     engine = CHAT_ENGINES.peek(user, model)
     if engine is not None:
         engine.reset()
+    else:
+        # No engine since the server started: its stored documents are still
+        # on disk, and would come back with the next question
+        from utilities.rag_store import RagStore
+        safe_model = "".join(c if c.isalnum() or c in "._-" else "_" for c in model)
+        RagStore(persist_dir=paths_for(user).rag_cache / f"chat_{safe_model}", migrate=False).clear()
 
     energy.reset_session(user)
 
@@ -761,6 +773,8 @@ def web_chat_endpoint(
                     turn.text(("\n\n" if turn.parts else "") + event.get("content", ""))
                 elif kind == "status":
                     turn.note(event.get("text", ""))
+                elif kind == "sources":
+                    turn.set_sources(event.get("sources", []))
                 elif kind == "error":
                     turn.fail(event.get("error", ""))
                 yield f"data: {json.dumps(event)}\n\n".encode("utf-8")
@@ -818,7 +832,8 @@ def rag_documents(mode: str = "chat", model: str = "", user: User = Depends(curr
     if mode not in ("chat", "web"):
         return JSONResponse({"error": "mode must be 'chat' or 'web'"}, status_code=400)
     safe_model = "".join(c if c.isalnum() or c in "._-" else "_" for c in model)
-    store = RagStore(persist_dir=paths_for(user).rag_cache / f"{mode}_{safe_model}")
+    # Only listing: an older store isn't re-indexed here, but when its chat opens
+    store = RagStore(persist_dir=paths_for(user).rag_cache / f"{mode}_{safe_model}", migrate=False)
     return {"documents": store.document_names()}
 
 

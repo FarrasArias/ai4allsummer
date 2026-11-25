@@ -132,13 +132,28 @@ export function setModelChoice(name: string) {
   try { localStorage.setItem(MODEL_CHOICE_KEY, name); } catch { /* ignore */ }
 }
 
-type AnswerRequest = { prompt: string; model: string; files?: File[]; thinkingMode?: ThinkingMode };
+/* An excerpt from the user's documents sent with a question; the answer
+   cites it as [n] (backend/utilities/rag_store.py) */
+export type Source = {
+  n: number;
+  source: string;
+  title?: string | null;
+  page?: number | null;
+  section?: string | null;
+  text: string;
+};
 
-function answerBody({ prompt, model, files, thinkingMode }: AnswerRequest): FormData {
+/* "only": answer from the user's documents alone, or say it isn't in them */
+export type DocMode = "general" | "only";
+
+type AnswerRequest = { prompt: string; model: string; files?: File[]; thinkingMode?: ThinkingMode; docMode?: DocMode };
+
+function answerBody({ prompt, model, files, thinkingMode, docMode }: AnswerRequest): FormData {
   const body = new FormData();
   body.append("prompt", prompt);
   body.append("model", model);
   if (thinkingMode) body.append("thinking_mode", thinkingMode);
+  if (docMode) body.append("doc_mode", docMode);
   body.append("shown_model", getModelChoice() || model);
   (files ?? []).forEach((f) => body.append("files", f));
   return body;
@@ -150,8 +165,9 @@ export function streamChat(
     onComplete?: (metrics: InferenceMetrics) => void,
     onStatus?: (text: string) => void,
     onReplace?: (text: string) => void,
+    onSources?: (sources: Source[]) => void,
 ): Promise<InferenceMetrics | undefined> {
-    return streamAnswer(`/api/chat`, request, onDelta, onComplete, onStatus, onReplace);
+    return streamAnswer(`/api/chat`, request, onDelta, onComplete, onStatus, onReplace, onSources);
 }
 
 /* The Code tab online: a coding assistant with no tools (backend /api/vibe/chat) */
@@ -180,6 +196,7 @@ function streamAnswer(
     onComplete?: (metrics: InferenceMetrics) => void,
     onStatus?: (text: string) => void,
     onReplace?: (text: string) => void,
+    onSources?: (sources: Source[]) => void,
 ): Promise<InferenceMetrics | undefined> {
     const body = answerBody(request);
     return apiFetch(path, { method: "POST", body }).then(async (res) => {
@@ -189,6 +206,7 @@ function streamAnswer(
         if (payload.error) throw new ApiError(payload.error);
         if (payload.status) onStatus?.(payload.status);
         if (typeof payload.replace === "string") onReplace?.(payload.replace);
+        if (Array.isArray(payload.sources)) onSources?.(payload.sources);
         if (payload.delta) onDelta(payload.delta);
         if (payload.done && payload.inference_time_ms !== undefined) {
           metrics = {
@@ -509,6 +527,7 @@ export async function resetAgent(model: string) {
 // Web chat (tools-enabled) — SSE streaming with orchestration status events
 export type WebChatEvent =
   | { type: "status"; text: string }
+  | { type: "sources"; sources: Source[] }
   | { type: "assistant"; content: string }
   | { type: "error"; error: string }
   | { type: "done"; energy_wh?: number; inference_time_ms?: number; cloud_wh?: number | null };

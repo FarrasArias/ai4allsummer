@@ -21,8 +21,8 @@ import logging
 from ollama import chat as ollama_chat
 
 from utilities.prompt_config import get_system_prompt
-from utilities.rag_store import RagStore
-from utilities.doc_loaders import extract_document, segments_to_text
+from utilities.rag_store import RagStore, public_sources, with_excerpts
+from utilities.doc_loaders import document_title, extract_document, segments_to_text
 from utilities import doc_figures, web_tools
 from utilities.cloud_estimate import new_tokens
 from utilities.think_filter import strip_leak
@@ -186,7 +186,7 @@ class WebChatSession:
             return {"filename": path.name, "skipped": True}
 
         segments = extract_document(str(path), figures)
-        rag_info = self.rag.add_document(path.name, segments)
+        rag_info = self.rag.add_document(path.name, segments, title=document_title(str(path)))
         if rag_info is None:
             banner = "\n\n" + "=" * 60 + f"\n=== Document: {path.name} ===\n" + "=" * 60 + "\n"
             self.document_context += banner + segments_to_text(segments)
@@ -207,18 +207,13 @@ class WebChatSession:
         self.rag.clear()
 
     # ── prompting ──
-    def _system_content(self, retrieved_context: str = "", can_look: bool = False) -> str:
+    def _system_content(self, can_look: bool = False) -> str:
+        # The same from one question to the next, so Ollama can reuse what it
+        # has read; excerpts from documents go with the question (with_excerpts)
         content = self.base_system
         if can_look:
             content += "\n\n" + doc_figures.PAGE_TOOL_RULE
-        if retrieved_context:
-            content += (
-                "\n\nRelevant excerpts retrieved from the user's uploaded documents "
-                "are shown below. Use them to answer when relevant, and mention "
-                "which document (and page, if given) you are referencing.\n\n"
-                f"{retrieved_context}"
-            )
-        elif self.document_context:
+        if self.document_context:
             content += (
                 "\n\nYou have access to the following documents. Use them to answer "
                 "questions when relevant, and mention which document you are "
@@ -234,13 +229,18 @@ class WebChatSession:
           {"type": "status", "text": ...}      — real progress traces
           {"type": "assistant", "content": ...} — model text per iteration
           {"type": "error", "error": ...}       — fatal model errors
+          {"type": "sources", "sources": [...]} — excerpts from the user's
+              documents sent with the question, which the answer cites as [n]
         """
         # Retrieve document excerpts relevant to this question (RAG).
         # The query embedding runs on the GPU inside the caller's metered window.
-        retrieved_context = ""
+        hits: List[dict] = []
         if self.rag.has_documents():
             yield {"type": "status", "text": "Searching your documents…"}
-            retrieved_context = self.rag.build_context(user_input)
+            asked = [m["content"] for m in self.messages if isinstance(m, dict) and m.get("role") == "user"]
+            hits = self.rag.search(user_input, previous=asked[-1] if asked else None)
+            if hits:
+                yield {"type": "sources", "sources": public_sources(hits)}
 
         user_msg: Dict[str, Any] = {"role": "user", "content": user_input}
         if images:
@@ -257,9 +257,12 @@ class WebChatSession:
             for iteration in range(1, MAX_ITERATIONS + 1):
                 logger.info("WebChat iteration %d/%d", iteration, MAX_ITERATIONS)
 
-                call_messages = [
-                    {"role": "system", "content": self._system_content(retrieved_context, can_look)}
-                ] + self.messages
+                # This question goes with its excerpts; the history keeps it plain
+                asked_now = with_excerpts(user_msg, hits, "general") if hits else user_msg
+                call_messages = (
+                    [{"role": "system", "content": self._system_content(can_look)}]
+                    + self.messages[:turn_start] + [asked_now] + self.messages[turn_start + 1:]
+                )
 
                 try:
                     response = ollama_chat(

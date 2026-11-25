@@ -1,0 +1,7 @@
+when,label,with_prev,questions,passages,recall@1,recall@3,recall@5,recall@10,mrr@10,lost_in_reading,index_s,query_ms
+2026-11-25 10:27,1 baseline: search as deployed Nov 12 (PyPDF2 reader),False,43,216,0.209,0.442,0.535,0.581,0.335,11,4.0,7
+2026-11-25 10:45,"2 new PDF reader (paragraphs, sections, no references)",False,43,232,0.442,0.651,0.767,0.884,0.573,0,3.3,7
+2026-11-25 10:45,3 + embedding prefixes and passage labels,False,43,232,0.465,0.744,0.791,0.884,0.613,0,3.5,8
+2026-11-25 10:45,4 + keyword search (BM25) fused with meaning search,False,43,232,0.512,0.814,0.930,0.953,0.677,0,3.5,7
+2026-11-25 10:45,5 + previous question for follow-ups (final defaults),False,43,232,0.558,0.837,0.953,0.977,0.712,0,3.5,8
+2026-11-25 10:45,"5b final defaults, every question asked after another",True,43,232,0.535,0.791,0.930,0.977,0.688,0,3.5,12

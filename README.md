@@ -81,6 +81,36 @@ Pictures inside documents are read too:
   the model looks at the page itself ("Looking at page 3 of report.pdf"), at most twice per
   answer. PDFs are kept beside the document index for this and removed with it.
 
+### Document search (RAG)
+
+When documents are stored, each question in Chat or Web is sent with the 6 passages from them
+that best answer it, and the answer cites them as [1], [2]. **Sources from your documents** under
+the answer lists them (file, page, section); click one, or a citation, to read the passage.
+
+- **Reading:** PDFs by paragraph, with section headings, without the running header and footer
+  or the reference list; Word files with their tables; CSVs with every row (up to 2,000).
+- **Searching:** by meaning (embeddings, `nomic-embed-text`) and by exact words (BM25) together,
+  so drug names, gene symbols, abbreviations and numbers are found too. A follow-up question is
+  searched together with the one before it.
+- **Docs only** (Chat, next to Deep think): answers from the documents alone, and says when
+  they don't have the answer instead of using general knowledge.
+- Settings are at the top of `backend/utilities/rag_store.py`.
+
+**Measuring it:** `backend/eval/` has 43 questions about 6 open-access papers (53 pages, mostly
+two-column, including a drug trial) with the passage that answers each. From `backend/`:
+
+```bash
+.venv/bin/python -m eval.rag_eval --fetch
+```
+
+prints how often the answer is among the passages found, and appends a row to
+`eval/results.csv`. `--opt NAME=VALUE` tries another setting (e.g. `--opt HYBRID=false`).
+November 2026: the answer was in the top 5 for 54% of questions before this upgrade, 95% after
+(98% in the 6 the model gets).
+
+On another machine, set Ollama's context length to 32K (Ollama → Settings → Context length, or
+`OLLAMA_CONTEXT_LENGTH=32768`): Uness is tuned for it, and some Ollama versions default lower.
+
 ## Manual Setup (Developers)
 
 If you prefer to set things up manually:

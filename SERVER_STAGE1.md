@@ -728,6 +728,39 @@ Rough size: steps 1–3 about 2 days, 4–5 about 3 days, 6 about 2 days, 7 abou
   - Per-message **Copy** (`CopyButton.tsx`, with an execCommand fallback where the clipboard API
     is refused) in Chat, Web and both Code views; the header's Copy is gone. Settings: the Conduct
     on/off switch is gone (always on); Study controls show only for the owner.
+- **Document search upgrade** (Nov 25, 2026; plan: "Uness RAG Current State and Open-Source
+  Upgrade Plan", quick fixes and phases 3, 4 and 6 in part). Measured with `eval/rag_eval.py`
+  (43 questions, 6 open papers): answer in the top 5 passages 54% → 95%, MRR 0.34 → 0.71, search
+  ~8 ms. `eval/results.csv` has one row per step.
+  - `doc_loaders.py`: PDFs read with PyMuPDF (PyPDF2 turned a PLOS Medicine trial into
+    gibberish: all 11 of its answers were lost). Paragraphs from text blocks, words hyphenated
+    across lines joined, sideways margin text skipped, lines repeated on most pages dropped,
+    headings found by bold/larger/all-caps font (not table headers: no `=<>±%`, must start
+    uppercase, balanced brackets) and written as `## Heading`; the reference list is left out
+    (until an Appendix/Supporting information heading). `document_title()` from the PDF's
+    properties when real, else its largest first-page text. Word: body in order, headings,
+    tables as Markdown rows. CSV: summary plus every row in groups of 20 with the header (2,000
+    rows max). `.doc` refused with a message.
+  - `rag_store.py`: passages split at paragraphs, a new section starting a new passage, each
+    knowing its page and section; embedded as "title > section (page N)" + text with nomic's
+    `search_document:` / `search_query:` prefixes; BM25 (own, ~40 lines) on the same passages;
+    dense, BM25 and (for follow-ups, weight 0.5) previous-question-plus-question rankings fused
+    by RRF (k = 60, 30 candidates each); top 6 numbered. Stores from before are re-embedded from
+    their saved passages when opened (their old reading stays: re-attach for the new reader).
+  - Excerpts now go with the question (`with_excerpts`), not in the system message, which stays
+    fixed so Ollama can reuse the conversation it has read; the history keeps the plain question.
+    The answer cites [n]; `{"sources": [...]}` (Chat) / `{"type": "sources"}` (Web) precede it,
+    and `Sources.tsx` lists them under the answer. Docs only (`doc_mode=only`) answers from the
+    excerpts alone or says it can't find it. Sources and docs-only go in the study record.
+  - `look_at_pages` is now only for figures and scanned pages: the model was also using it to
+    hunt for text, which took one follow-up from ~25 s to 3 minutes.
+  - Fixed: Clear didn't remove stored documents of a chat not opened since the server started
+    (`reset_chat` only reset a live engine). Answers' Markdown components are defined once
+    (`ChatHistory.tsx`): rebuilt every second by the energy meter, they lost clicks and text
+    selections.
+  - Not done (after testing): Docling, the pluggable `backend/rag/` package, another embedding
+    model, a reranker, LLM question rewriting ("Did it work?" after a dose question still misses),
+    replacing PyMuPDF (AGPL) with pypdfium2, a LICENSE.
 - `server/server.sh install` waits for the old service to unload before starting the new one:
   loading it too soon failed with "Bootstrap failed: 5: Input/output error" and left the server
   down until it was started again.

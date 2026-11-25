@@ -1,0 +1,440 @@
+{
+  "about": "Retrieval test set for Uness document search (eval/rag_eval.py). Six open-access papers, 53 pages, mostly two-column, including a drug trial with tables. Each question lists 'evidence': short phrases from the passage that answers it. A question is found when a retrieved passage contains one of them (compared on letters and digits only, so line breaks, hyphenation and ligatures don't matter). The PDFs aren't stored in the repository: 'python -m eval.rag_eval --fetch' downloads them into eval/docs/.",
+  "papers": [
+    {
+      "file": "april.pdf",
+      "url": "https://journals.plos.org/plosmedicine/article/file?id=10.1371/journal.pmed.1003892&type=printable",
+      "title": "Landman et al. 2022, low-dose aspirin to prevent recurrent preterm birth (APRIL trial), PLOS Medicine"
+    },
+    {
+      "file": "biobert.pdf",
+      "url": "https://arxiv.org/pdf/1901.08746",
+      "title": "Lee et al. 2019, BioBERT, Bioinformatics (arXiv version)"
+    },
+    {
+      "file": "chexnet.pdf",
+      "url": "https://arxiv.org/pdf/1711.05225",
+      "title": "Rajpurkar et al. 2017, CheXNet (arXiv)"
+    },
+    {
+      "file": "chexpert.pdf",
+      "url": "https://arxiv.org/pdf/1901.07031",
+      "title": "Irvin et al. 2019, CheXpert, AAAI (arXiv)"
+    },
+    {
+      "file": "ioannidis.pdf",
+      "url": "https://journals.plos.org/plosmedicine/article/file?id=10.1371/journal.pmed.0020124&type=printable",
+      "title": "Ioannidis 2005, Why most published research findings are false, PLOS Medicine"
+    },
+    {
+      "file": "prisma.pdf",
+      "url": "https://journals.plos.org/plosmedicine/article/file?id=10.1371/journal.pmed.1000097&type=printable",
+      "title": "Moher et al. 2009, the PRISMA statement, PLOS Medicine"
+    }
+  ],
+  "questions": [
+    {
+      "id": "april-dose",
+      "doc": "april.pdf",
+      "type": "number",
+      "q": "What daily dose of aspirin did the women in the APRIL trial take?",
+      "evidence": [
+        "aspirin 80 mg"
+      ]
+    },
+    {
+      "id": "april-timing",
+      "doc": "april.pdf",
+      "type": "concept",
+      "q": "When in pregnancy was the study medication started, and until when was it continued?",
+      "evidence": [
+        "between 8 and 16 weeks"
+      ]
+    },
+    {
+      "id": "april-rr",
+      "doc": "april.pdf",
+      "type": "number",
+      "q": "What was the relative risk of preterm birth with aspirin compared with placebo?",
+      "evidence": [
+        "RR 0.83, 95% CI 0.58"
+      ]
+    },
+    {
+      "id": "april-adherence",
+      "doc": "april.pdf",
+      "type": "paraphrase",
+      "q": "How did the researchers check whether women actually took their tablets?",
+      "evidence": [
+        "pill counts"
+      ]
+    },
+    {
+      "id": "april-bayes",
+      "doc": "april.pdf",
+      "type": "term",
+      "q": "What prior was used in the Bayes factor analysis?",
+      "evidence": [
+        "RR of 0.64 as prior"
+      ]
+    },
+    {
+      "id": "april-sepsis",
+      "doc": "april.pdf",
+      "type": "table",
+      "q": "How many babies had culture proven sepsis in the aspirin group?",
+      "evidence": [
+        "Culture proven sepsis 4 (2.1%)"
+      ]
+    },
+    {
+      "id": "april-n",
+      "doc": "april.pdf",
+      "type": "number",
+      "q": "How many women were randomised in total, and how many to each group?",
+      "evidence": [
+        "406 women were randomised"
+      ]
+    },
+    {
+      "id": "april-limitation",
+      "doc": "april.pdf",
+      "type": "concept",
+      "q": "What was the main limitation of the aspirin study?",
+      "evidence": [
+        "underpowered"
+      ]
+    },
+    {
+      "id": "april-composite",
+      "doc": "april.pdf",
+      "type": "term",
+      "q": "Which conditions made up the composite of poor neonatal outcome?",
+      "evidence": [
+        "bronchopulmonary dysplasia, periventricular"
+      ]
+    },
+    {
+      "id": "april-followup",
+      "doc": "april.pdf",
+      "type": "followup",
+      "prev": "What was the relative risk of preterm birth with aspirin compared with placebo?",
+      "q": "And among the women who took at least 80% of their tablets?",
+      "evidence": [
+        "80% medication adherence"
+      ]
+    },
+    {
+      "id": "april-followup-vague",
+      "doc": "april.pdf",
+      "type": "followup",
+      "prev": "What daily dose of aspirin did the women in the APRIL trial take?",
+      "q": "Did it work?",
+      "evidence": [
+        "RR 0.83, 95% CI 0.58",
+        "did not significantly reduce",
+        "did not sig"
+      ]
+    },
+    {
+      "id": "biobert-corpus",
+      "doc": "biobert.pdf",
+      "type": "table",
+      "q": "How many words are in the PubMed abstracts corpus used to pre-train BioBERT?",
+      "evidence": [
+        "PubMed Abstracts 4.5B"
+      ]
+    },
+    {
+      "id": "biobert-hardware",
+      "doc": "biobert.pdf",
+      "type": "term",
+      "q": "What hardware was BioBERT pre-trained on, and for how long?",
+      "evidence": [
+        "eight NVIDIA V100"
+      ]
+    },
+    {
+      "id": "biobert-oov",
+      "doc": "biobert.pdf",
+      "type": "paraphrase",
+      "q": "How does BioBERT handle words that are not in its vocabulary?",
+      "evidence": [
+        "WordPiece tokenization"
+      ]
+    },
+    {
+      "id": "biobert-batch",
+      "doc": "biobert.pdf",
+      "type": "number",
+      "q": "What mini-batch size was used to pre-train BioBERT?",
+      "evidence": [
+        "mini-batch size was set to 192"
+      ]
+    },
+    {
+      "id": "biobert-bioasq",
+      "doc": "biobert.pdf",
+      "type": "number",
+      "q": "What strict accuracy did BioBERT v1.1 get on BioASQ?",
+      "evidence": [
+        "strict accuracy of 38.77"
+      ]
+    },
+    {
+      "id": "biobert-weights",
+      "doc": "biobert.pdf",
+      "type": "term",
+      "q": "Where can I download BioBERT's pre-trained weights?",
+      "evidence": [
+        "naver/biobert-pretrained"
+      ]
+    },
+    {
+      "id": "biobert-followup",
+      "doc": "biobert.pdf",
+      "type": "followup",
+      "prev": "What strict accuracy did BioBERT v1.1 get on BioASQ?",
+      "q": "What about its mean reciprocal rank?",
+      "evidence": [
+        "mean reciprocal rank score of 44.77"
+      ]
+    },
+    {
+      "id": "chexnet-layers",
+      "doc": "chexnet.pdf",
+      "type": "number",
+      "q": "How many layers does the CheXNet network have?",
+      "evidence": [
+        "121-layer"
+      ]
+    },
+    {
+      "id": "chexnet-images",
+      "doc": "chexnet.pdf",
+      "type": "number",
+      "q": "How many chest X-ray images are in the ChestX-ray14 dataset?",
+      "evidence": [
+        "112,120 frontal-view"
+      ]
+    },
+    {
+      "id": "chexnet-f1",
+      "doc": "chexnet.pdf",
+      "type": "table",
+      "q": "What F1 score did CheXNet get, compared with the radiologists' average?",
+      "evidence": [
+        "CheXNet 0.435 (0.387"
+      ]
+    },
+    {
+      "id": "chexnet-cam",
+      "doc": "chexnet.pdf",
+      "type": "paraphrase",
+      "q": "How did the authors show which part of the X-ray the model was looking at?",
+      "evidence": [
+        "Class Activation Map"
+      ]
+    },
+    {
+      "id": "chexnet-batch",
+      "doc": "chexnet.pdf",
+      "type": "term",
+      "q": "What optimizer and batch size were used to train CheXNet?",
+      "evidence": [
+        "batches of size 16"
+      ]
+    },
+    {
+      "id": "chexnet-420",
+      "doc": "chexnet.pdf",
+      "type": "number",
+      "q": "On how many images did the radiologists annotate for the comparison with CheXNet?",
+      "evidence": [
+        "420 images"
+      ]
+    },
+    {
+      "id": "chexpert-size",
+      "doc": "chexpert.pdf",
+      "type": "number",
+      "q": "How many chest radiographs and patients are in CheXpert?",
+      "evidence": [
+        "224,316 chest radiographs of 65,240"
+      ]
+    },
+    {
+      "id": "chexpert-labeler",
+      "doc": "chexpert.pdf",
+      "type": "concept",
+      "q": "What are the three stages of the CheXpert labeler?",
+      "evidence": [
+        "mention extraction, mention classification"
+      ]
+    },
+    {
+      "id": "chexpert-source",
+      "doc": "chexpert.pdf",
+      "type": "term",
+      "q": "Which hospital did the CheXpert radiographs come from, and over what period?",
+      "evidence": [
+        "Stanford Hospital, performed between October 2002"
+      ]
+    },
+    {
+      "id": "chexpert-arch",
+      "doc": "chexpert.pdf",
+      "type": "term",
+      "q": "Which network architecture worked best for CheXpert?",
+      "evidence": [
+        "DenseNet121 architecture"
+      ]
+    },
+    {
+      "id": "chexpert-val",
+      "doc": "chexpert.pdf",
+      "type": "number",
+      "q": "How many studies are in the CheXpert validation set?",
+      "evidence": [
+        "200 studies from 200 patients"
+      ]
+    },
+    {
+      "id": "chexpert-uncertainty",
+      "doc": "chexpert.pdf",
+      "type": "concept",
+      "q": "What approaches were compared for handling uncertain labels when training the models?",
+      "evidence": [
+        "U-SelfTrained",
+        "U-MultiClass",
+        "U-Ones"
+      ]
+    },
+    {
+      "id": "chexpert-followup-vague",
+      "doc": "chexpert.pdf",
+      "type": "followup",
+      "prev": "How many chest radiographs and patients are in CheXpert?",
+      "q": "Where did they come from?",
+      "evidence": [
+        "Stanford Hospital, performed between October 2002"
+      ]
+    },
+    {
+      "id": "ioannidis-size",
+      "doc": "ioannidis.pdf",
+      "type": "concept",
+      "q": "According to Ioannidis, how does the size of studies affect whether findings are true?",
+      "evidence": [
+        "The smaller the studies conducted"
+      ]
+    },
+    {
+      "id": "ioannidis-proteus",
+      "doc": "ioannidis.pdf",
+      "type": "term",
+      "q": "What is the Proteus phenomenon?",
+      "evidence": [
+        "Proteus phenomenon has been coined"
+      ]
+    },
+    {
+      "id": "ioannidis-ppv",
+      "doc": "ioannidis.pdf",
+      "type": "term",
+      "q": "How is the positive predictive value of a research finding calculated?",
+      "evidence": [
+        "PPV = (1 − β)R"
+      ]
+    },
+    {
+      "id": "ioannidis-hot",
+      "doc": "ioannidis.pdf",
+      "type": "concept",
+      "q": "What does Ioannidis say about hot scientific fields with many teams?",
+      "evidence": [
+        "The hotter a"
+      ]
+    },
+    {
+      "id": "ioannidis-money",
+      "doc": "ioannidis.pdf",
+      "type": "concept",
+      "q": "What does Ioannidis say about financial interests and prejudice?",
+      "evidence": [
+        "The greater the financial"
+      ]
+    },
+    {
+      "id": "ioannidis-followup",
+      "doc": "ioannidis.pdf",
+      "type": "followup",
+      "prev": "What does Ioannidis say about hot scientific fields with many teams?",
+      "q": "And what about flexibility in designs and outcomes?",
+      "evidence": [
+        "The greater the flexibility in designs"
+      ]
+    },
+    {
+      "id": "prisma-items",
+      "doc": "prisma.pdf",
+      "type": "number",
+      "q": "How many items does the PRISMA checklist have?",
+      "evidence": [
+        "27-item checklist"
+      ]
+    },
+    {
+      "id": "prisma-meeting",
+      "doc": "prisma.pdf",
+      "type": "term",
+      "q": "Where and when was the meeting that developed PRISMA held?",
+      "evidence": [
+        "held in Ottawa, Canada, in June 2005"
+      ]
+    },
+    {
+      "id": "prisma-quorom",
+      "doc": "prisma.pdf",
+      "type": "term",
+      "q": "Which earlier reporting guideline did PRISMA update?",
+      "evidence": [
+        "QUOROM Statement"
+      ]
+    },
+    {
+      "id": "prisma-item22",
+      "doc": "prisma.pdf",
+      "type": "table",
+      "q": "What does the checklist ask authors to report about risk of bias across studies in the results?",
+      "evidence": [
+        "Present results of any assessment of risk of bias across studies"
+      ]
+    },
+    {
+      "id": "prisma-picos",
+      "doc": "prisma.pdf",
+      "type": "term",
+      "q": "What does PICOS stand for?",
+      "evidence": [
+        "comparisons, outcomes, and study design (PICOS)"
+      ]
+    },
+    {
+      "id": "prisma-flow",
+      "doc": "prisma.pdf",
+      "type": "number",
+      "q": "How many phases does the PRISMA flow diagram have?",
+      "evidence": [
+        "four-phase flow diagram"
+      ]
+    }
+  ],
+  "unanswerable": [
+    "What dose of ibuprofen was used in the APRIL trial?",
+    "What accuracy did CheXNet achieve on CT scans?",
+    "How many hospitals in Canada took part in the BioBERT evaluation?",
+    "What is the half-life of aspirin according to the APRIL paper?",
+    "Which GPU was used to train the CheXpert models?"
+  ]
+}

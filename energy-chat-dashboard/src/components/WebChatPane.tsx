@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import ChatHistory, { type Msg } from "./ChatHistory";
 import Composer from "./Composer";
-import { streamWebChat, resetWeb, getRagDocuments, type WebChatEvent } from "../api";
+import { streamWebChat, resetWeb, getRagDocuments, type Source, type WebChatEvent } from "../api";
 import { thumbnailsFor } from "../thumbs";
 import { studyLog } from "../study";
 
@@ -84,18 +84,21 @@ export default function WebChatPane({ model }: Props) {
     }]);
 
     let acc = "";
+    let sources: Source[] | undefined;
     const abort = streamWebChat(
       { prompt: trimmed, model: activeModel, files: sending },
       (event: WebChatEvent) => {
         if (event.type === "status") {
           setStatusText(event.text);
+        } else if (event.type === "sources") {
+          sources = event.sources;
         } else if (event.type === "assistant") {
           acc += (acc ? "\n\n" : "") + event.content;
           // A user message was just appended, so any bot tail is this turn's
           setMessages((prev) => {
             const next = [...prev];
             if (next[next.length - 1]?.role === "bot") next.pop();
-            return [...next, { role: "bot", text: acc }];
+            return [...next, { role: "bot", text: acc, sources }];
           });
         } else if (event.type === "error") {
           setMessages((prev) => [...prev, { role: "bot", text: `⚠️ ${event.error}` }]);
